@@ -202,6 +202,9 @@ class RepoFilesTest(unittest.TestCase):
         self.assertLess(place.index(guard), place.index("go test -race ./..."))
         rel = (wf / "release.yml").read_text()
         self.assertIn("npm --prefix ./web ci --ignore-scripts", rel)
+        self.assertIn("${RUNNER_TEMP}/release-notes.md", rel)
+        self.assertNotIn("> notes.md", rel)
+        self.assertNotIn("--notes-file notes.md", rel)
 
     def test_readme_is_minimal_quickstart(self):
         readme = (REPO / "README.md").read_text()

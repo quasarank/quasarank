@@ -36,7 +36,7 @@ jobs:
       - name: Extract release notes
         run: |
           set -euo pipefail
-          python3 ./scripts/release-notes.py "$TAG" > notes.md
+          python3 ./scripts/release-notes.py "$TAG" > "${RUNNER_TEMP}/release-notes.md"
       - name: Build web UI and run clean-room gate
         run: |
           set -euo pipefail
@@ -81,4 +81,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/* --title "Quasarank $TAG" --notes-file notes.md
+          gh release create "$TAG" dist/* --title "Quasarank $TAG" --notes-file "${RUNNER_TEMP}/release-notes.md"
