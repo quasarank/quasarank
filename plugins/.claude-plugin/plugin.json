@@ -1,0 +1,15 @@
+{
+  "name": "quasarank",
+  "displayName": "Quasarank",
+  "version": "0.1.0",
+  "description": "SEO & GEO for B2B SaaS: keyword research, competitor analysis, technical site audits, rank tracking, AI visibility, GSC/GA4, and sandboxed HTML reports.",
+  "author": { "name": "Quasarank" },
+  "license": "MIT",
+  "icon": "./assets/icon.png",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "keywords": [
+    "seo", "geo", "keyword-research", "serp", "site-audit",
+    "backlinks", "search-console", "rank-tracking", "ai-visibility"
+  ]
+}

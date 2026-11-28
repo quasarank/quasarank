@@ -1,0 +1,16 @@
+{
+  "vendor": "pagespeed",
+  "name": "quota-429",
+  "provenance": "PageSpeed Insights API v5 runPagespeed reference and the Google API error model; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/pagespeedonline/v5/runPagespeed",
+    "query": ["url", "strategy", "category", "key"],
+    "headers": {"Accept": "application/json"}
+  },
+  "response": {
+    "status": 429,
+    "headers": {"Content-Type": "application/json; charset=UTF-8"},
+    "body": {"error": {"code": 429, "message": "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute'.", "status": "RESOURCE_EXHAUSTED"}}
+  }
+}

@@ -1,0 +1,14 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/quasarank-dev ./cmd/quasarank"
+  bin = "./tmp/quasarank-dev"
+  args_bin = ["web", "--no-open"]
+  include_ext = ["go", "sql"]
+  exclude_dir = ["web", "bin", "tmp", "plugins", "internal/ui/dist", "internal/ui/widget", "internal/ui/report-widgets"]
+  exclude_regex = ["_test\\.go$"]
+  delay = 300
+  send_interrupt = true
+  kill_delay = "500ms"
+  stop_on_error = true

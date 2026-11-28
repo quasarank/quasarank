@@ -1,0 +1,56 @@
+Quasarank module notices
+
+Portions of this module are adapted from the OpenSEO project and are
+distributed under the OpenSEO MIT license, reproduced in full below.
+Specifically:
+
+- the Model Context Protocol (MCP) tool titles, tool descriptions, and text
+  output formats, and the formatter helpers, in internal/transport/mcp;
+- the market tables;
+- the project-context Markdown digest;
+- the Lighthouse report formats;
+- the DataForSEO status codes and status messages in the golden test
+  cassettes.
+
+Covered paths, relative to this module root:
+
+- internal/transport/mcp/tools_projects.go (tool titles, descriptions, and
+  text output formats)
+- internal/transport/mcp/tools_audit.go (tool titles, descriptions, and text
+  output formats)
+- internal/transport/mcp/format.go (FormatCell, FormatTable, TruncateCell)
+- internal/transport/mcp/capabilities.go (sanitizeClientLabel)
+- internal/app/projects/markets.go (market tables)
+- internal/app/context/markdown.go (project-context Markdown digest)
+- internal/app/audit/lighthouse.go (Lighthouse report formats)
+- internal/testutil/dummyvendor/testdata/golden/dataforseo (status codes and
+  status messages from the OpenSEO DataForSEO envelope tests)
+
+The skills under plugins/skills are covered separately by plugins/NOTICE,
+which carries the same license.
+
+OpenSEO branding and brand assets are not included.
+
+The OpenSEO project is distributed under the following license:
+
+MIT License
+
+Copyright (c) 2026 Ben Senescu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

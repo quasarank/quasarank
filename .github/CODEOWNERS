@@ -1,0 +1,11 @@
+# Changes to these paths require review from the maintainers team.
+/.github/ @quasarank/maintainers
+/LICENSE @quasarank/maintainers
+/NOTICE @quasarank/maintainers
+/SECURITY.md @quasarank/maintainers
+/plugins/ @quasarank/maintainers
+/internal/infra/netguard/ @quasarank/maintainers
+/internal/archtest/ @quasarank/maintainers
+/scripts/ @quasarank/maintainers
+/Makefile @quasarank/maintainers
+/.gitleaks.toml @quasarank/maintainers

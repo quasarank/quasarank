@@ -1,0 +1,423 @@
+package mcptransport_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/quasarank/quasarank/internal/app/audit"
+	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/jobs"
+	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/config"
+	"github.com/quasarank/quasarank/internal/infra/filecache"
+	"github.com/quasarank/quasarank/internal/infra/netguard"
+	"github.com/quasarank/quasarank/internal/infra/postgres"
+	"github.com/quasarank/quasarank/internal/provider"
+	"github.com/quasarank/quasarank/internal/testutil/mcptest"
+	"github.com/quasarank/quasarank/internal/transport/cli"
+	httpserver "github.com/quasarank/quasarank/internal/transport/http"
+	mcptransport "github.com/quasarank/quasarank/internal/transport/mcp"
+)
+
+const parityVersion = "0.7.0-parity"
+
+var (
+	parityUUID      = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	parityTimestamp = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
+	parityLoopback  = regexp.MustCompile(`http://(127\.0\.0\.1|localhost):\d+`)
+)
+
+// parityCall is one step's normalized result.
+type parityCall struct {
+	Tool       string `json:"tool"`
+	IsError    bool   `json:"isError"`
+	Structured any    `json:"structuredContent"`
+}
+
+// parityRun is everything one transport observed.
+type parityRun struct {
+	Tools []any        `json:"tools"`
+	Calls []parityCall `json:"calls"`
+}
+
+// parityIDKeys are object keys whose string values are per-run identifiers (UUIDs or the
+// audit pipeline's hex ids); they are masked wherever they appear.
+var parityIDKeys = map[string]bool{"id": true, "pageId": true, "auditId": true, "jobId": true, "projectId": true}
+
+func parityMaskIDs(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if _, isString := val.(string); isString && parityIDKeys[k] {
+				x[k] = "<id>"
+				continue
+			}
+			x[k] = parityMaskIDs(val)
+		}
+	case []any:
+		for i := range x {
+			x[i] = parityMaskIDs(x[i])
+		}
+	}
+	return v
+}
+
+// parityNormalize masks per-run values (id fields, UUIDs, timestamps, loopback host:port and
+// the transport label) and returns a JSON-decoded value for deep comparison.
+func parityNormalize(t *testing.T, label string, v any) any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	s := parityUUID.ReplaceAllString(string(raw), "<uuid>")
+	s = parityTimestamp.ReplaceAllString(s, "<time>")
+	s = parityLoopback.ReplaceAllString(s, "http://<loopback>")
+	s = strings.ReplaceAll(s, label, "<transport>")
+	var out any
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		t.Fatalf("unmarshal normalized: %v", err)
+	}
+	return parityMaskIDs(out)
+}
+
+func parityFixtureSite(t *testing.T) *httptest.Server {
+	t.Helper()
+	body := strings.Repeat("Parity fixture body copy for a deterministic technical audit across every transport. ", 12)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><head><title>Parity Home</title></head><body><h1>Parity Home</h1><p>%s</p><a href="/about">About</a></body></html>`, body)
+		case "/about":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta name="description" content="About page without a title."></head><body><p>%s</p><img src="/x.png"><a href="/">Home</a></body></html>`, body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(site.Close)
+	return site
+}
+
+func parityClean(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, stmt := range []string{`DELETE FROM public.jobs`, `DELETE FROM public.projects`} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("cleanup %q: %v", stmt, err)
+		}
+	}
+}
+
+func parityNoLighthouse(string) (string, error) { return "", exec.ErrNotFound }
+
+// runParityScenario drives the Loop 1 tool sequence over one connected session. label is a
+// distinctive lowercase token (zqinmem, zqstdio, zqhttp) used in the project name and domain
+// and masked by parityNormalize, so it never collides with ordinary text such as "http://".
+func runParityScenario(t *testing.T, label string, cs *mcp.ClientSession, siteURL string) parityRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	var run parityRun
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("%s: tools/list: %v", label, err)
+	}
+	sort.Slice(tools.Tools, func(i, j int) bool { return tools.Tools[i].Name < tools.Tools[j].Name })
+	for _, tool := range tools.Tools {
+		run.Tools = append(run.Tools, parityNormalize(t, label, tool))
+	}
+	if len(run.Tools) != 11 {
+		t.Fatalf("%s: tools/list returned %d tools, want 11", label, len(run.Tools))
+	}
+
+	call := func(tool string, args map[string]any) map[string]any {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %s: %v", label, tool, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s: %s returned IsError: %+v", label, tool, res.StructuredContent)
+		}
+		raw, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatalf("%s: marshal %s structuredContent: %v", label, tool, err)
+		}
+		var sc map[string]any
+		if err := json.Unmarshal(raw, &sc); err != nil {
+			t.Fatalf("%s: %s structuredContent is not an object: %s", label, tool, raw)
+		}
+		run.Calls = append(run.Calls, parityCall{Tool: tool, IsError: res.IsError, Structured: parityNormalize(t, label, sc)})
+		return sc
+	}
+
+	call("list_projects", map[string]any{})
+	created := call("create_project", map[string]any{"name": "Parity " + label, "domain": label + ".parity.example.com"})
+	project, _ := created["project"].(map[string]any)
+	pid, _ := project["id"].(string)
+	if pid == "" {
+		t.Fatalf("%s: create_project returned no project.id: %v", label, created)
+	}
+	call("list_projects", map[string]any{})
+	call("get_project_context", map[string]any{"projectId": pid})
+	call("update_project_context", map[string]any{"projectId": pid, "updates": []any{
+		map[string]any{"brandName": "Parity Brand"},
+		map[string]any{"section": "business_overview", "content": "We audit parity."},
+		map[string]any{"addCompetitors": []any{map[string]any{"domain": "rival.example.com", "name": "Rival"}}},
+		map[string]any{"appendResearchLog": map[string]any{"summary": "Parity research entry."}},
+	}})
+	call("get_project_context", map[string]any{"projectId": pid})
+
+	started := call("run_site_audit", map[string]any{"projectId": pid, "url": siteURL + "/", "maxPages": 10, "runLighthouse": false})
+	aid, _ := started["auditId"].(string)
+	if aid == "" {
+		t.Fatalf("%s: run_site_audit returned no auditId: %v", label, started)
+	}
+
+	// Poll (without recording) until the audit finishes, then record the final status.
+	deadline := time.Now().Add(45 * time.Second)
+	for {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_audit_status", Arguments: map[string]any{"projectId": pid, "auditId": aid}})
+		if err != nil {
+			t.Fatalf("%s: poll get_audit_status: %v", label, err)
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		var st struct {
+			Status string `json:"status"`
+		}
+		_ = json.Unmarshal(raw, &st)
+		if st.Status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: audit %s still running after 45s", label, aid)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	status := call("get_audit_status", map[string]any{"projectId": pid, "auditId": aid})
+	if status["status"] != "completed" {
+		t.Fatalf("%s: audit finished with %v", label, status)
+	}
+	call("get_audit_issues", map[string]any{"projectId": pid, "auditId": aid})
+	return run
+}
+
+func assertJSONRPCOnly(t *testing.T, raw string) {
+	t.Helper()
+	if strings.TrimSpace(raw) == "" {
+		t.Fatal("stdio stdout is empty")
+	}
+	for i, line := range strings.Split(strings.TrimSuffix(raw, "\n"), "\n") {
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(line), &frame); err != nil || frame["jsonrpc"] != "2.0" {
+			t.Fatalf("stdio stdout line %d is not a JSON-RPC 2.0 frame: %q", i, line)
+		}
+	}
+}
+
+func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
+	// The in-process stdio command reads layered config; isolate it from the developer's.
+	t.Setenv("LAB_DATA_DIR", t.TempDir())
+	for _, k := range []string{"LAB_CONFIG", "LAB_DATABASE_URL", "LAB_HOST", "LAB_PORT", "LAB_FORMAT", "LAB_BOOTSTRAP_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	pool, dsn := mcptransport.OpenMCPTestDBForTest(t)
+	parityClean(t, pool)
+	t.Cleanup(func() { parityClean(t, pool) })
+	site := parityFixtureSite(t)
+	logger := slog.New(slog.DiscardHandler)
+
+	// One service set on the test DB, shared by the in-memory and HTTP transports.
+	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
+	ctxSvc := projctx.NewService(pool, projSvc)
+	engine := jobs.NewEngine(pool, nil, jobs.EngineConfig{
+		Concurrency: 2, PollInterval: 25 * time.Millisecond, WatchdogInterval: time.Hour, ScheduleTickInterval: time.Hour,
+	})
+	providerReg, err := provider.NewRegistry(config.DefaultConfig().APISwap, provider.LocalImplementations{})
+	if err != nil {
+		t.Fatalf("provider.NewRegistry: %v", err)
+	}
+	cache := filecache.New(t.TempDir())
+	auditSvc := audit.NewService(audit.ServiceOptions{
+		Repo:             postgres.NewAuditRepository(pool),
+		Projects:         projSvc,
+		JobsEngine:       engine,
+		Cache:            cache,
+		NetGuard:         netguard.NewTestClientAllowLoopback(netguard.WithTimeout(10 * time.Second)),
+		RegistryProvider: func() *provider.Registry { return providerReg },
+		AllowLoopback:    true,
+		Logger:           logger,
+	})
+	if err := engine.Register(audit.NewSiteAuditJob(auditSvc)); err != nil {
+		t.Fatalf("register site_audit: %v", err)
+	}
+	engCtx, cancelEng := context.WithCancel(context.Background())
+	if err := engine.Start(engCtx); err != nil {
+		t.Fatalf("engine.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancelEng()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := engine.Shutdown(shutCtx); err != nil {
+			t.Errorf("engine.Shutdown: %v", err)
+		}
+	})
+	reg, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
+		ProjectToolDeps: mcptransport.ProjectToolDeps{Projects: projSvc, Context: ctxSvc},
+		AuditToolDeps:   mcptransport.AuditToolDeps{Audits: auditSvc},
+		Widgets:         mcptransport.NewWidgetStore(cache, projSvc, logger),
+		Logger:          logger,
+	})
+	if err != nil {
+		t.Fatalf("NewDefaultRegistry: %v", err)
+	}
+	clientInfo := &mcp.Implementation{Name: "parity-client", Version: "1"}
+	runs := map[string]parityRun{}
+
+	// 1. In-memory.
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		server := mcptransport.NewServer(reg, mcptransport.ServerOptions{
+			Version: parityVersion, Source: mcptransport.SourceStdio, BaseURL: "http://127.0.0.1:7810", Logger: logger,
+		})
+		clientT, serverT := mcp.NewInMemoryTransports()
+		ss, err := server.Connect(ctx, serverT, nil)
+		if err != nil {
+			t.Fatalf("in-memory server connect: %v", err)
+		}
+		cs, err := mcp.NewClient(clientInfo, nil).Connect(ctx, clientT, nil)
+		if err != nil {
+			t.Fatalf("in-memory client connect: %v", err)
+		}
+		runs["zqinmem"] = runParityScenario(t, "zqinmem", cs, site.URL)
+		_ = cs.Close()
+		_ = ss.Wait()
+		cancel()
+		parityClean(t, pool)
+	}
+
+	// 2. quasarank mcp --stdio over pipes, through the shared mcptest harness.
+	{
+		var stderr mcptest.LockedBuffer
+		stdio := mcptest.StartStdio(func(stdin io.Reader, stdout io.Writer) error {
+			cmd := cli.NewRootCmd(cli.Deps{
+				Version:            parityVersion,
+				In:                 stdin,
+				Out:                stdout,
+				ErrOut:             &stderr,
+				AuditNetGuard:      netguard.NewTestClientAllowLoopback(netguard.WithTimeout(10 * time.Second)),
+				LighthouseLookPath: parityNoLighthouse,
+			})
+			cmd.SetArgs([]string{"mcp", "--stdio", "--database-url", dsn})
+			return cmd.ExecuteContext(context.Background())
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cs, err := stdio.Connect(ctx, mcp.NewClient(clientInfo, nil))
+		if err != nil {
+			stdio.CloseStdin()
+			t.Fatalf("stdio connect: %v (stderr=%s)", err, stderr.String())
+		}
+		runs["zqstdio"] = runParityScenario(t, "zqstdio", cs, site.URL)
+		stdio.CloseStdin()
+		if err := stdio.Wait(15 * time.Second); err != nil {
+			t.Fatalf("mcp --stdio exit: %v (stderr=%s)", err, stderr.String())
+		}
+		_ = cs.Close()
+		cancel()
+		assertJSONRPCOnly(t, stdio.Stdout.String())
+		if errText := stderr.String(); strings.Contains(errText, `"jsonrpc"`) || strings.Contains(errText, "session_id") {
+			t.Fatalf("stdio stderr carries JSON-RPC frames or SDK session logs: %s", errText)
+		}
+		parityClean(t, pool)
+	}
+
+	// 3. Streamable HTTP against a full httpserver.
+	{
+		httpSrv, err := httpserver.New(httpserver.Options{
+			Config:   config.DefaultConfig(),
+			Version:  parityVersion,
+			Registry: providerReg,
+			Logger:   logger,
+			MCP:      &httpserver.MCPOptions{Registry: reg},
+		})
+		if err != nil {
+			t.Fatalf("httpserver.New: %v", err)
+		}
+		ts := httptest.NewServer(httpSrv.Handler())
+		defer ts.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cs, err := mcp.NewClient(clientInfo, nil).Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: ts.URL + httpserver.MCPPath, HTTPClient: &http.Client{},
+		}, nil)
+		if err != nil {
+			t.Fatalf("streamable HTTP connect: %v", err)
+		}
+		runs["zqhttp"] = runParityScenario(t, "zqhttp", cs, site.URL)
+		if err := cs.Close(); err != nil {
+			t.Fatalf("streamable HTTP close: %v", err)
+		}
+		cancel()
+
+		for name, mut := range map[string]func(*http.Request){
+			"non-loopback Host": func(r *http.Request) { r.Host = "evil.example.com" },
+			"foreign Origin":    func(r *http.Request) { r.Header.Set("Origin", "http://evil.example.com") },
+		} {
+			req, err := http.NewRequest(http.MethodPost, ts.URL+httpserver.MCPPath,
+				strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			mut(req)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s: status = %d, want 403", name, resp.StatusCode)
+			}
+		}
+	}
+
+	want := runs["zqinmem"]
+	for _, label := range []string{"zqstdio", "zqhttp"} {
+		got := runs[label]
+		if !reflect.DeepEqual(want.Tools, got.Tools) {
+			w, _ := json.MarshalIndent(want.Tools, "", "  ")
+			g, _ := json.MarshalIndent(got.Tools, "", "  ")
+			t.Fatalf("tools/list differs between inmemory and %s:\ninmemory: %s\n%s: %s", label, w, label, g)
+		}
+		if len(want.Calls) != len(got.Calls) {
+			t.Fatalf("%s made %d calls, inmemory %d", label, len(got.Calls), len(want.Calls))
+		}
+		for i := range want.Calls {
+			if !reflect.DeepEqual(want.Calls[i], got.Calls[i]) {
+				w, _ := json.MarshalIndent(want.Calls[i], "", "  ")
+				g, _ := json.MarshalIndent(got.Calls[i], "", "  ")
+				t.Fatalf("call %d (%s) differs between inmemory and %s:\ninmemory: %s\n%s: %s", i, want.Calls[i].Tool, label, w, label, g)
+			}
+		}
+	}
+}

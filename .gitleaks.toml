@@ -1,0 +1,30 @@
+title = "quasarank gitleaks config"
+
+[extend]
+useDefault = true
+
+# Test canaries only: each entry is scoped to one exact test file AND one exact pattern.
+
+[[allowlists]]
+description = "Golden PageSpeed canary key in the Lighthouse parity test"
+condition = "AND"
+paths = ['''(^|/)internal/app/audit/lighthouse_parity_test\.go$''']
+regexes = ['''golden-canary-psi-key-0000''']
+
+[[allowlists]]
+description = "Golden canary API key and error-map fixtures in the remote parity test"
+condition = "AND"
+paths = ['''(^|/)internal/provider/remote_parity_test\.go$''']
+regexes = ['''golden-canary-api-key-0000''', '''ErrRemoteAuth''']
+
+[[allowlists]]
+description = "Synthetic PageSpeed key canary in the audit API test"
+condition = "AND"
+paths = ['''(^|/)internal/transport/http/api_audit_test\.go$''']
+regexes = ['''G6_PSI_SECRET_KEY_5d10''']
+
+[[allowlists]]
+description = "Synthetic OpenRouter key canary in the testdb resolver test"
+condition = "AND"
+paths = ['''(^|/)internal/testutil/testdb_test\.go$''']
+regexes = ['''canary-secret-0451''']

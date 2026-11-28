@@ -1,0 +1,16 @@
+{
+  "vendor": "dataforseo",
+  "name": "internal-50000",
+  "provenance": "DataForSEO v3 on_page/lighthouse/live/json reference; status code and message from the MIT-licensed open-seo v0.1.31 src/server/lib/dataforseo/envelope.test.ts; synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v3/on_page/lighthouse/live/json",
+    "headers": {"Authorization": "Basic *", "Content-Type": "application/json", "Accept": "application/json"},
+    "json_fields": ["0.url", "0.for_mobile", "0.categories"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"status_code": 50000, "status_message": "Internal Server Error.", "tasks": []}
+  }
+}

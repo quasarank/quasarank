@@ -1,0 +1,16 @@
+{
+  "vendor": "dataforseo",
+  "name": "missing-result-200",
+  "provenance": "DataForSEO v3 on_page/lighthouse/live/json reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/on_page/lighthouse/live/json",
+    "headers": {"Authorization": "Basic *", "Content-Type": "application/json", "Accept": "application/json"},
+    "json_fields": ["0.url", "0.for_mobile", "0.categories"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"status_code": 20000, "status_message": "Ok.", "tasks": [{"status_code": 20000, "status_message": "Ok.", "result": null}]}
+  }
+}

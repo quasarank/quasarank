@@ -1,0 +1,16 @@
+{
+  "vendor": "remote_capability",
+  "name": "error-envelope-200",
+  "provenance": "Quasarank remote capability protocol v1 envelope (internal/provider/remote_client.go); synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v1/capabilities/search.opportunity_scorer",
+    "headers": {"Authorization": "Bearer *", "Content-Type": "application/json", "Accept": "application/json", "X-Request-ID": "*", "X-Schema-Version": "v1"},
+    "json_fields": ["request_id", "capability", "schema_version", "project_context", "payload"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"request_id": "00000000-0000-4000-8000-000000000000", "status": "error", "schema_version": "v1", "result": null, "meta": {"provider_version": "golden-v1"}, "error": {"code": "upstream_failed", "message": "upstream model unavailable"}}
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "vendor": "pagespeed",
+  "name": "permission-denied-403",
+  "provenance": "PageSpeed Insights API v5 runPagespeed reference and the Google API error model; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/pagespeedonline/v5/runPagespeed",
+    "query": ["url", "strategy", "category", "key"],
+    "headers": {"Accept": "application/json"}
+  },
+  "response": {
+    "status": 403,
+    "headers": {"Content-Type": "application/json; charset=UTF-8"},
+    "body": {"error": {"code": 403, "message": "PageSpeed Insights API has not been used in project 000000000000 before or it is disabled.", "status": "PERMISSION_DENIED"}}
+  }
+}

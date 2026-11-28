@@ -1,0 +1,120 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  placeholder-go-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: quasarank
+          POSTGRES_PASSWORD: quasarank
+          POSTGRES_DB: quasarank_test
+        ports: ["7813:5432"]
+        options: >-
+          --health-cmd "pg_isready -U quasarank"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      QUASARANK_TEST_DATABASE_URL: postgres://quasarank:quasarank@127.0.0.1:7813/quasarank_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Committed UI assets are the placeholders
+        run: ./scripts/ui-placeholders.sh && git diff --exit-code -- internal/ui
+      - name: Go tests against placeholder UI assets
+        run: go test -race ./...
+
+  full-verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: quasarank
+          POSTGRES_PASSWORD: quasarank
+          POSTGRES_DB: quasarank_test
+        ports: ["7813:5432"]
+        options: >-
+          --health-cmd "pg_isready -U quasarank"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      QUASARANK_TEST_DATABASE_URL: postgres://quasarank:quasarank@127.0.0.1:7813/quasarank_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Web install, lint, typecheck, test, build
+        run: |
+          set -euo pipefail
+          npm --prefix ./web ci
+          npm --prefix ./web run lint
+          npm --prefix ./web run typecheck
+          npm --prefix ./web run test
+          npm --prefix ./web run build
+      - name: Go vet
+        run: go vet ./...
+      - name: Go tests
+        run: go test -p 6 -parallel 6 -race ./...
+      - name: Script tests
+        run: python3 -m unittest discover -s ./scripts/tests
+      - name: Build
+        run: CGO_ENABLED=0 make build
+      - name: Download all Go modules for the license gate
+        run: go mod download
+      - name: Clean-room gate
+        run: make clean-room-check
+      - name: Smoke checks
+        env:
+          QUASARANK_OUTBOUND_EGRESS_MODE: loopback_only
+        run: |
+          set -euo pipefail
+          ./bin/quasarank version
+          ./bin/quasarank config check --format json | grep '"outbound_egress_mode": "loopback_only"' >/dev/null
+      - name: Workflow lint
+        run: |
+          set -euo pipefail
+          # rhysd/actionlint 1.7.12
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan working tree for secrets
+        run: |
+          set -euo pipefail
+          # gitleaks v8.30.1
+          docker run --rm -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            dir --redact --no-banner /repo

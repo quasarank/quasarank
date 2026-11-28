@@ -1,0 +1,13 @@
+{
+  "vendor": "selftest",
+  "name": "rate-limited-429",
+  "provenance": "synthetic dummyvendor self-test fixture",
+  "request": {
+    "method": "POST",
+    "path": "/v1/echo",
+    "query": ["key"],
+    "headers": {"Authorization": "Bearer *", "X-Request-ID": "*"},
+    "json_fields": ["items.0.url"]
+  },
+  "response": {"status": 429, "headers": {"Content-Type": "application/json", "Retry-After": "30"}, "body": {"error": "rate limited"}}
+}

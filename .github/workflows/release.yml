@@ -1,0 +1,84 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for example v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          python3 ./scripts/release-notes.py "$TAG" > notes.md
+      - name: Build web UI and run clean-room gate
+        run: |
+          set -euo pipefail
+          npm --prefix ./web ci --ignore-scripts
+          npm --prefix ./web run build
+          go mod download
+          make clean-room-check
+      - name: Build archives
+        run: |
+          set -euo pipefail
+          rm -rf dist stage
+          COMMIT="$(git rev-parse HEAD)"
+          mkdir -p dist
+          for suffix in linux_amd64.tar.gz linux_arm64.tar.gz darwin_amd64.tar.gz darwin_arm64.tar.gz windows_amd64.zip; do
+            platform="${suffix%%.*}"
+            goos="${platform%_*}"
+            goarch="${platform#*_}"
+            bin=quasarank
+            if [ "$goos" = "windows" ]; then bin=quasarank.exe; fi
+            name="quasarank_${TAG}_${platform}"
+            mkdir -p "stage/$name"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags "-s -w -X main.version=$TAG -X main.commit=$COMMIT" \
+              -o "stage/$name/$bin" ./cmd/quasarank
+            cp LICENSE NOTICE README.md "stage/$name/"
+            if [ "$goos" = "windows" ]; then
+              (cd stage && zip -qr "../dist/$name.zip" "$name")
+            else
+              tar -C stage -czf "dist/$name.tar.gz" "$name"
+            fi
+          done
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum quasarank_* > SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/quasarank_*
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/* --title "Quasarank $TAG" --notes-file notes.md

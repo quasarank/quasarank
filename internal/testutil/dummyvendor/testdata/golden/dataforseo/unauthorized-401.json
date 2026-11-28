@@ -1,0 +1,16 @@
+{
+  "vendor": "dataforseo",
+  "name": "unauthorized-401",
+  "provenance": "DataForSEO v3 on_page/lighthouse/live/json reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/on_page/lighthouse/live/json",
+    "headers": {"Authorization": "Basic *", "Content-Type": "application/json", "Accept": "application/json"},
+    "json_fields": ["0.url", "0.for_mobile", "0.categories"]
+  },
+  "response": {
+    "status": 401,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"status_code": 40100, "status_message": "You are not authorized to access this resource."}
+  }
+}

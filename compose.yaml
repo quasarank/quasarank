@@ -1,0 +1,15 @@
+name: quasarank
+services:
+  postgres:
+    image: postgres:16-alpine
+    ports: ["127.0.0.1:7813:5432"]
+    environment:
+      POSTGRES_PASSWORD: ${QUASARANK_PG_ADMIN_PASSWORD:-change-me-local-only}
+    volumes: ["quasarank_pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  quasarank_pgdata: {}

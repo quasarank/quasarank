@@ -1,0 +1,38 @@
+name: Something is not working
+description: Report a problem in a short, plain-language issue.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep this short and plain-language. Describe the problem and the outcome you want, not how to build it.
+
+        One issue per problem. Security problems must be reported privately through GitHub Private Vulnerability Reporting, not here.
+  - type: textarea
+    id: tldr
+    attributes:
+      label: TL;DR
+      description: In one or two sentences, what happens now and what should happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: happening
+    attributes:
+      label: What is happening?
+      description: The current behavior, with a concrete example if you have one.
+    validations:
+      required: true
+  - type: textarea
+    id: should
+    attributes:
+      label: What should happen?
+      description: The behavior you want, without proposing how to build it.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Extra context
+      description: "Optional. Include your OS, Go version, PostgreSQL version and the output of `quasarank version`, plus reproduction steps or error text."
+    validations:
+      required: false

@@ -1,0 +1,16 @@
+{
+  "vendor": "remote_capability",
+  "name": "unauthorized-401",
+  "provenance": "Quasarank remote capability protocol v1 envelope (internal/provider/remote_client.go); synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v1/capabilities/search.opportunity_scorer",
+    "headers": {"Authorization": "Bearer *", "Content-Type": "application/json", "Accept": "application/json", "X-Request-ID": "*", "X-Schema-Version": "v1"},
+    "json_fields": ["request_id", "capability", "schema_version", "project_context", "payload"]
+  },
+  "response": {
+    "status": 401,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"error": {"code": "unauthorized", "message": "invalid api key"}}
+  }
+}

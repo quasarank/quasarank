@@ -1,0 +1,16 @@
+{
+  "vendor": "pagespeed",
+  "name": "lighthouse-error-500",
+  "provenance": "PageSpeed Insights API v5 runPagespeed reference and the Google API error model; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/pagespeedonline/v5/runPagespeed",
+    "query": ["url", "strategy", "category", "key"],
+    "headers": {"Accept": "application/json"}
+  },
+  "response": {
+    "status": 500,
+    "headers": {"Content-Type": "application/json; charset=UTF-8"},
+    "body": {"error": {"code": 500, "message": "Lighthouse returned error: FAILED_DOCUMENT_REQUEST. Lighthouse was unable to reliably load the page you requested.", "status": "INTERNAL"}}
+  }
+}

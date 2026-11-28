@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "quasarank": {
+      "command": "quasarank",
+      "args": ["mcp", "--stdio"]
+    }
+  }
+}
