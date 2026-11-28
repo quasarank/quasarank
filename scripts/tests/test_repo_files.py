@@ -212,14 +212,23 @@ class RepoFilesTest(unittest.TestCase):
         docs = site + "/docs"
         lines = readme.splitlines()
         self.assertLessEqual(len(lines), 80)
-        self.assertEqual(lines[0], "# Quasarank")
-        self.assertIn(f"Website: [{site}/]({site}/) · Documentation & Deployment Guide: [{docs}]({docs})", readme)
+        self.assertEqual(lines[0], "# Quasarank Lite")
+        self.assertIn(
+            f"Quasarank Cloud (managed platform): [{site}/]({site}/) · "
+            f"Documentation & Deployment Guide: [{docs}]({docs})",
+            readme,
+        )
+        self.assertIn("## Quasarank Lite and Quasarank Cloud", readme)
+        self.assertIn(f"**Quasarank Cloud ([{site}/]({site}/)):**", readme)
+        self.assertIn(f"Compare editions at [{docs}]({docs}).", readme)
         self.assertIn("For binary checksum verification, Docker/source builds, full `.env` reference, CLI flags, "
                       f"and troubleshooting, read the official documentation: [{docs}]({docs})", readme)
         self.assertIn("For HTTP Bearer token auth, Claude Code / Cursor / Codex plugins, 30+ audit rules, "
                       f"and provider slots, see [{docs}]({docs}).", readme)
         self.assertEqual(set(re.findall(re.escape(site) + r"[^\s)\]>\"'`]*", readme)), {site + "/", docs})
-        self.assertEqual(readme.count(f"]({docs})"), 3)
+        self.assertEqual(readme.count(f"]({site}/)"), 2)
+        self.assertEqual(readme.count(f"]({docs})"), 4)
+        self.assertIn("(`~/.config/quasarank/.env` on Linux)", readme)
         self.assertEqual(re.findall(r"^(\d)\. ", readme, re.M), ["1", "2", "3", "4"])
         order = ["quasarank config init", "QUASARANK_DATABASE_URL=postgres://", "quasarank web", '"args": ["mcp", "--stdio"]']
         self.assertEqual([readme.index(s) for s in order], sorted(readme.index(s) for s in order))
@@ -232,6 +241,8 @@ class RepoFilesTest(unittest.TestCase):
         for moved in ("SHA256SUMS", "sha256sum", "make db-init", "make build", "mcp token generate",
                       "QUASARANK_BUDGET_", ".mcp.http.json", "Roadmap"):
             self.assertNotIn(moved, readme, moved)
+        for banned in ("open" + "quasar", "pro cloud"):
+            self.assertNotIn(banned, readme.lower(), banned)
         self.assertFalse((REPO / "docs").exists(), "no in-repo docs tree")
 
     def test_contributing_lists_gate_prerequisites(self):
@@ -247,8 +258,8 @@ class RepoFilesTest(unittest.TestCase):
 
     def test_positioning_is_b2b_saas_everywhere(self):
         pins = {
-            "README.md": ("Local-first, single-binary SEO and GEO workbench for B2B SaaS. Built with Go, CLI, MCP server, "
-                          "embedded React UI, and PostgreSQL 16.",
+            "README.md": ("Local-first, single-binary SEO and GEO workbench for B2B SaaS (MIT open-source edition). "
+                          "Built with Go, CLI, MCP server, embedded React UI, and PostgreSQL 16.",
                           "SEO operators at growth-stage B2B SaaS companies (vertical SaaS, DevTools, security/compliance, "
                           "workflow, and AI-native B2B SaaS) and B2B SaaS agencies."),
             ".github/CONTRIBUTING.md": ("a local-first SEO and generative engine optimization (GEO) workbench for B2B SaaS teams.",
