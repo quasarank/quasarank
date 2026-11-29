@@ -16,9 +16,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestMainRunExitCodes(t *testing.T) {
-	t.Setenv("LAB_DATA_DIR", t.TempDir())
-	t.Setenv("LAB_CONFIG", "")
-	t.Setenv("LAB_FORMAT", "")
+	t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
+	t.Setenv("QUASARANK_FORMAT", "")
 
 	t.Run("success returns 0", func(t *testing.T) {
 		var out, errOut bytes.Buffer
@@ -48,7 +47,7 @@ func TestMainRunExitCodes(t *testing.T) {
 	})
 
 	t.Run("mcp --stdio startup failures keep stdout empty and report on stderr", func(t *testing.T) {
-		t.Setenv("LAB_DATABASE_URL", "")
+		t.Setenv("QUASARANK_DATABASE_URL", "")
 		for _, tc := range []struct {
 			args []string
 			want int

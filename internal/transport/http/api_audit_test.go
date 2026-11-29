@@ -139,7 +139,15 @@ func newAuditTestSiteServer(t *testing.T) *httptest.Server {
 }
 
 func TestAuditREST_LifecycleSSECapabilitiesFiltersAndErrors(t *testing.T) {
-	pool := openIter2TestPool(t)
+	for _, backend := range []string{config.DBProviderPostgres, config.DBProviderSQLite} {
+		t.Run(backend, func(t *testing.T) {
+			runAuditRESTLifecycleTest(t, backend)
+		})
+	}
+}
+
+func runAuditRESTLifecycleTest(t *testing.T, backend string) {
+	bundle := openIter2TestBundle(t, backend)
 	siteSrv := newAuditTestSiteServer(t)
 
 	reg, err := provider.NewRegistry(config.DefaultConfig().APISwap, provider.LocalImplementations{})
@@ -147,17 +155,17 @@ func TestAuditREST_LifecycleSSECapabilitiesFiltersAndErrors(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	broker := httpserver.NewEventBroker()
-	projRepo := projects.NewPostgresRepository(pool)
-	projSvc := projects.NewService(projRepo)
-	jobsRepo := jobs.NewRepository(pool)
-	jobsEng := jobs.NewEngine(pool, broker, jobs.EngineConfig{
+	projSvc := projects.NewService(bundle.Projects)
+	jobsStore := bundle.Jobs
+	jobsRepo := jobs.NewRepository(jobsStore)
+	jobsEng := jobs.NewEngine(jobsStore, broker, jobs.EngineConfig{
 		Concurrency:          2,
 		PollInterval:         25 * time.Millisecond,
 		WatchdogInterval:     time.Hour,
 		ScheduleTickInterval: time.Hour,
 	})
 	cache := filecache.New(t.TempDir())
-	auditRepo := postgres.NewAuditRepository(pool)
+	auditRepo := bundle.Audits
 	ngClient := netguard.NewTestClientAllowLoopback(netguard.WithTimeout(10 * time.Second))
 
 	var srv *httpserver.Server
@@ -184,7 +192,7 @@ func TestAuditREST_LifecycleSSECapabilitiesFiltersAndErrors(t *testing.T) {
 		Version:           "0.2.0-test",
 		HeartbeatInterval: 100 * time.Millisecond,
 		Registry:          reg,
-		DBPing:            pool.Ping,
+		DBPing:            bundle.Ping,
 		EventBroker:       broker,
 		Projects:          projSvc,
 		JobsEngine:        jobsEng,
@@ -844,7 +852,7 @@ func newG6Harness(t *testing.T) *g6Harness {
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
+	projSvc := projects.NewService(postgres.NewProjectRepository(pool))
 	cache := filecache.New(t.TempDir())
 	auditRepo := postgres.NewAuditRepository(pool)
 	ng := netguard.NewTestClientAllowLoopback(netguard.WithTimeout(10 * time.Second))

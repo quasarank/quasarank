@@ -21,7 +21,6 @@ import (
 
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -780,7 +779,7 @@ type rawSitemapEntry struct {
 }
 
 func parseSitemapDocument(xmlBody string, baseURL *url.URL, expectedOrigin string) (pageURLs []string, childSitemaps []string) {
-	clean := postgres.SanitizeNUL(xmlBody)
+	clean := domain.SanitizeNUL(xmlBody)
 	entries, xmlOK := extractSitemapEntriesXML(clean)
 	if !xmlOK {
 		rawLocs := extractSitemapLocsFallback(clean)
@@ -930,7 +929,7 @@ func extractSitemapLocsFallback(xmlBody string) []string {
 }
 
 func extractHomepageLinks(rawHTML string, baseURL *url.URL, rootURL *url.URL) []string {
-	cleanHTML := postgres.SanitizeNUL(rawHTML)
+	cleanHTML := domain.SanitizeNUL(rawHTML)
 	if cleanHTML == "" {
 		return nil
 	}

@@ -27,9 +27,9 @@ import (
 	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
+	"github.com/quasarank/quasarank/internal/infra/db"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/provider"
 	httpserver "github.com/quasarank/quasarank/internal/transport/http"
 	mcptransport "github.com/quasarank/quasarank/internal/transport/mcp"
@@ -39,7 +39,7 @@ const (
 	healthProbeTimeout    = 1500 * time.Millisecond
 	maxHealthProbeBodyLen = 64 * 1024
 	minBootstrapTokenLen  = 32
-	bootstrapTokenEnvVar  = "LAB_BOOTSTRAP_TOKEN"
+	bootstrapTokenEnvVar  = "QUASARANK_BOOTSTRAP_TOKEN"
 )
 
 func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
@@ -82,10 +82,10 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 			}
 
 			var bootstrapTokenOpt string
-			if rawToken, tokenVar := config.LookupEnv(bootstrapTokenEnvVar); rawToken != "" {
+			if rawToken := config.LookupEnv(bootstrapTokenEnvVar); rawToken != "" {
 				trimmed := strings.TrimSpace(rawToken)
 				if len(trimmed) < minBootstrapTokenLen {
-					return fmt.Errorf("%w: invalid %s: must be at least %d characters", domain.ErrValidation, tokenVar, minBootstrapTokenLen)
+					return fmt.Errorf("%w: invalid %s: must be at least %d characters", domain.ErrValidation, bootstrapTokenEnvVar, minBootstrapTokenLen)
 				}
 				bootstrapTokenOpt = trimmed
 			}
@@ -136,139 +136,122 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 				Logger:         logger,
 			}
 
-			var (
-				broker     *httpserver.EventBroker
-				jobsEngine *jobs.Engine
-			)
-
-			if strings.TrimSpace(cfg.DatabaseURL) != "" {
-				masterKey, err := config.ResolveMasterKey(cfg)
-				if err != nil {
-					return fmt.Errorf("load master key: %w", err)
-				}
-				if err := postgres.MigrateUp(sigCtx, cfg.DatabaseURL); err != nil {
-					return fmt.Errorf("migrate database: %w", err)
-				}
-				pool, err := postgres.OpenPool(sigCtx, cfg.DatabaseURL, cfg.DBMaxConns)
-				if err != nil {
-					return fmt.Errorf("open database pool: %w", err)
-				}
-				// Register pool.Close FIRST so broker.Close() and jobsEngine.Shutdown() run before pool closes.
-				defer pool.Close()
-
-				broker = httpserver.NewEventBroker()
-				defer broker.Close()
-
-				reg, err := newProviderRegistry(cfg, deps.AuditNetGuard)
-				if err != nil {
-					return fmt.Errorf("init provider registry: %w", err)
-				}
-
-				projectsSvc := projects.NewService(projects.NewPostgresRepository(pool))
-				projCtxSvc := projctx.NewService(pool, projectsSvc)
-				cache := filecache.New(cfg.CacheDir)
-				jobsRepo := jobs.NewRepository(pool)
-				jobsEngine = jobs.NewEngine(pool, broker, jobs.EngineConfig{})
-				if err := jobsEngine.Register(jobs.NewMaintenancePruneHandler(pool, cache)); err != nil {
-					return fmt.Errorf("register maintenance_prune handler: %w", err)
-				}
-
-				auditNG, auditAllowLoopback := buildOutboundNetGuard(cfg, deps.AuditNetGuard)
-				auditLookup := outboundLookupHostIPs(cfg, deps.AuditNetGuard)
-				auditRepo := postgres.NewAuditRepository(pool)
-				rt := newAuditRuntime(auditRuntimeOptions{
-					repo:          auditRepo,
-					projects:      projectsSvc,
-					cache:         cache,
-					masterKey:     masterKey,
-					cfg:           cfg,
-					deps:          deps,
-					allowLoopback: auditAllowLoopback,
-					loopbackOnly:  loopbackOnlyMode(cfg),
-					lookupHostIPs: auditLookup,
-					logger:        logger,
-				})
-				// Resolve the signer state once at startup so a malformed JWK or origin from
-				// env/.env logs its single redacted warning now; crawling stays unsigned.
-				_ = rt.signer.Enabled()
-				auditSvc := audit.NewService(audit.ServiceOptions{
-					Repo:       auditRepo,
-					Projects:   projectsSvc,
-					JobsEngine: jobsEngine,
-					Cache:      cache,
-					NetGuard:   auditNG,
-					RegistryProvider: func() *provider.Registry {
-						return reg
-					},
-					Broker:            broker,
-					CredentialService: rt.credentials,
-					Signer:            rt.signer,
-					Lighthouse:        rt.lighthouse,
-					LookupHostIPs:     auditLookup,
-					AllowLoopback:     auditAllowLoopback,
-					Logger:            logger,
-				})
-				if err := jobsEngine.Register(audit.NewSiteAuditJob(auditSvc)); err != nil {
-					return fmt.Errorf("register site_audit handler: %w", err)
-				}
-
-				ng, _ := buildOutboundNetGuard(cfg, deps.ScraperNetGuard,
-					netguard.WithTimeout(scrape.FetchTimeout),
-					netguard.WithMaxBodyBytes(scrape.MaxResponseBytes),
-				)
-				scraper := scrape.New(ng, func() domain.PageRenderer {
-					return reg.PageRenderer()
-				})
-
-				// /mcp serves the same services as the REST API. BearerToken comes from the
-				// resolved startup configuration (Process ENV > .env); restart quasarank web
-				// to pick up token changes written to .env.
-				mcpRegistry, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
-					ProjectToolDeps: mcptransport.ProjectToolDeps{Projects: projectsSvc, Context: projCtxSvc},
-					AuditToolDeps:   mcptransport.AuditToolDeps{Audits: auditSvc},
-					Widgets:         mcptransport.NewWidgetStore(cache, projectsSvc, logger),
-					Logger:          logger,
-				})
-				if err != nil {
-					return fmt.Errorf("build mcp tool registry: %w", err)
-				}
-				mcpToken := cfg.MCP.BearerToken
-				httpOpts.MCP = &httpserver.MCPOptions{
-					Registry:    mcpRegistry,
-					BearerToken: func() string { return mcpToken },
-				}
-
-				httpOpts.DBPing = pool.Ping
-				httpOpts.Registry = reg
-				httpOpts.EventBroker = broker
-				httpOpts.Projects = projectsSvc
-				httpOpts.JobsEngine = jobsEngine
-				httpOpts.JobsRepo = jobsRepo
-				httpOpts.Scraper = scraper
-				httpOpts.ProjectContext = projCtxSvc
-				httpOpts.Audits = auditSvc
-				httpOpts.WebBotAuth = rt.signer
-			} else {
-				reg, err := newProviderRegistry(cfg, deps.AuditNetGuard)
-				if err != nil {
-					return fmt.Errorf("init provider registry: %w", err)
-				}
-				httpOpts.Registry = reg
+			masterKey, err := config.ResolveMasterKey(cfg)
+			if err != nil {
+				return fmt.Errorf("load master key: %w", err)
 			}
+			bundle, err := db.Open(sigCtx, cfg, 0)
+			if err != nil {
+				return err
+			}
+			// Register bundle.Close FIRST so broker.Close() and jobsEngine.Shutdown() run before the DB closes.
+			defer bundle.Close()
+
+			broker := httpserver.NewEventBroker()
+			defer broker.Close()
+
+			reg, err := newProviderRegistry(cfg, deps.AuditNetGuard)
+			if err != nil {
+				return fmt.Errorf("init provider registry: %w", err)
+			}
+
+			projectsSvc := projects.NewService(bundle.Projects)
+			projCtxSvc := projctx.NewService(bundle.Context, projectsSvc)
+			cache := filecache.New(cfg.CacheDir)
+			jobsStore := bundle.Jobs
+			jobsRepo := jobs.NewRepository(jobsStore)
+			jobsEngine := jobs.NewEngine(jobsStore, broker, jobs.EngineConfig{})
+			if err := jobsEngine.Register(jobs.NewMaintenancePruneHandler(jobsStore, cache)); err != nil {
+				return fmt.Errorf("register maintenance_prune handler: %w", err)
+			}
+
+			auditNG, auditAllowLoopback := buildOutboundNetGuard(cfg, deps.AuditNetGuard)
+			auditLookup := outboundLookupHostIPs(cfg, deps.AuditNetGuard)
+			auditRepo := bundle.Audits
+			rt := newAuditRuntime(auditRuntimeOptions{
+				repo:          auditRepo,
+				projects:      projectsSvc,
+				cache:         cache,
+				masterKey:     masterKey,
+				cfg:           cfg,
+				deps:          deps,
+				allowLoopback: auditAllowLoopback,
+				loopbackOnly:  loopbackOnlyMode(cfg),
+				lookupHostIPs: auditLookup,
+				logger:        logger,
+			})
+			// Resolve the signer state once at startup so a malformed JWK or origin from
+			// env/.env logs its single redacted warning now; crawling stays unsigned.
+			_ = rt.signer.Enabled()
+			auditSvc := audit.NewService(audit.ServiceOptions{
+				Repo:       auditRepo,
+				Projects:   projectsSvc,
+				JobsEngine: jobsEngine,
+				Cache:      cache,
+				NetGuard:   auditNG,
+				RegistryProvider: func() *provider.Registry {
+					return reg
+				},
+				Broker:            broker,
+				CredentialService: rt.credentials,
+				Signer:            rt.signer,
+				Lighthouse:        rt.lighthouse,
+				LookupHostIPs:     auditLookup,
+				AllowLoopback:     auditAllowLoopback,
+				Logger:            logger,
+			})
+			if err := jobsEngine.Register(audit.NewSiteAuditJob(auditSvc)); err != nil {
+				return fmt.Errorf("register site_audit handler: %w", err)
+			}
+
+			ng, _ := buildOutboundNetGuard(cfg, deps.ScraperNetGuard,
+				netguard.WithTimeout(scrape.FetchTimeout),
+				netguard.WithMaxBodyBytes(scrape.MaxResponseBytes),
+			)
+			scraper := scrape.New(ng, func() domain.PageRenderer {
+				return reg.PageRenderer()
+			})
+
+			// /mcp serves the same services as the REST API. BearerToken comes from the
+			// resolved startup configuration (Process ENV > .env); restart quasarank web
+			// to pick up token changes written to .env.
+			mcpRegistry, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
+				ProjectToolDeps: mcptransport.ProjectToolDeps{Projects: projectsSvc, Context: projCtxSvc},
+				AuditToolDeps:   mcptransport.AuditToolDeps{Audits: auditSvc},
+				Widgets:         mcptransport.NewWidgetStore(cache, projectsSvc, logger),
+				Logger:          logger,
+			})
+			if err != nil {
+				return fmt.Errorf("build mcp tool registry: %w", err)
+			}
+			mcpToken := cfg.MCP.BearerToken
+			httpOpts.MCP = &httpserver.MCPOptions{
+				Registry:    mcpRegistry,
+				BearerToken: func() string { return mcpToken },
+			}
+
+			httpOpts.DBPing = bundle.Ping
+			httpOpts.Registry = reg
+			httpOpts.EventBroker = broker
+			httpOpts.Projects = projectsSvc
+			httpOpts.JobsEngine = jobsEngine
+			httpOpts.JobsRepo = jobsRepo
+			httpOpts.Scraper = scraper
+			httpOpts.ProjectContext = projCtxSvc
+			httpOpts.Audits = auditSvc
+			httpOpts.WebBotAuth = rt.signer
 
 			srv, err := httpserver.New(httpOpts)
 			if err != nil {
 				return fmt.Errorf("init http server: %w", err)
 			}
 
-			if jobsEngine != nil {
-				if err := jobsEngine.Start(sigCtx); err != nil {
-					return fmt.Errorf("start jobs engine: %w", err)
-				}
-				defer func() {
-					_ = jobsEngine.Shutdown(context.Background())
-				}()
+			if err := jobsEngine.Start(sigCtx); err != nil {
+				return fmt.Errorf("start jobs engine: %w", err)
 			}
+			defer func() {
+				_ = jobsEngine.Shutdown(context.Background())
+			}()
 
 			baseURL := "http://" + boundAddr
 			bootstrapToken := srv.BootstrapToken()
@@ -289,13 +272,8 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 
 			serveErr := <-serveErrCh
 
-			var shutdownErr error
-			if jobsEngine != nil {
-				shutdownErr = jobsEngine.Shutdown(context.Background())
-			}
-			if broker != nil {
-				broker.Close()
-			}
+			shutdownErr := jobsEngine.Shutdown(context.Background())
+			broker.Close()
 			if serveErr != nil {
 				return serveErr
 			}

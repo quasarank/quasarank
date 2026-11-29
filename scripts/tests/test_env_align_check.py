@@ -1,9 +1,12 @@
 import contextlib
+import errno
 import io
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _load import load_script
 
@@ -11,7 +14,6 @@ REPO = Path(__file__).resolve().parents[2]
 mod = load_script("env-align-check")
 
 EXAMPLE = (
-    "# Within each tier, QUASARANK_* takes precedence over legacy LAB_* aliases.\n"
     "QUASARANK_DATABASE_URL=\n"
     "# QUASARANK_TEST_DATABASE_URL=\n"
     "#   PageSpeed:  https://example.invalid/v5\n"
@@ -46,7 +48,8 @@ class EnvAlignCheckTest(unittest.TestCase):
             "QUASARANK_DATABASE_URL=postgres://u:canary-pw-0451@h/x\n"
             "export QUASARANK_TEST_DATABASE_URL=v\n"
             "# QUASARANK_OPENROUTER_API_KEY=old\n"
-            "# QUASARANK_DATABASE_URL=old\n"
+            "# QUASARANK_DATABASE_URL=old1\n"
+            "# QUASARANK_DATABASE_URL=old2\n"
             "\n"
             "# free-form note\n"
         )
@@ -67,7 +70,10 @@ class EnvAlignCheckTest(unittest.TestCase):
             ["LAB_OPENROUTER_API_KEY", "DATABASE_URL", "FOO_BAR", "LAB_TEST_DATABASE_URL"], 1
         ):
             self.assertIn(f"{self.local}:{n}: undeclared key {key}", out)
-        self.assertIn("declare in .env.example first or migrate to canonical QUASARANK_* name", out)
+        self.assertIn(
+            "declare in .env.example first (only canonical QUASARANK_* keys are supported)",
+            out,
+        )
         self.assertNotIn("canary-", out)
 
     def test_duplicate_active_key_fails(self):
@@ -90,6 +96,44 @@ class EnvAlignCheckTest(unittest.TestCase):
         rc, out = self.run_main(local=link)
         self.assertEqual(rc, 1)
         self.assertIn("not a symlink", out)
+        env_dir = self.tmp / "envdir"
+        env_dir.mkdir()
+        rc, out = self.run_main(local=env_dir)
+        self.assertEqual(rc, 1)
+        self.assertIn("must be a regular file", out)
+        self.assertNotIn("not a symlink", out)
+        fifo = self.tmp / "env.fifo"
+        os.mkfifo(fifo, 0o600)
+        rc, out = self.run_main(local=fifo)
+        self.assertEqual(rc, 1)
+        self.assertIn("must be a regular file", out)
+        self.assertNotIn("not a symlink", out)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX O_NOFOLLOW/fstat")
+    def test_open_toctou_races_fail_closed(self):
+        self.write_local("QUASARANK_DATABASE_URL=x\n", mode=0o600)
+        with self.subTest("eloop"):
+            with mock.patch.object(mod.os, "open", side_effect=OSError(errno.ELOOP, "Too many levels of symbolic links")):
+                rc, out = self.run_main()
+            self.assertEqual(rc, 1)
+            self.assertIn("must be a regular file, not a symlink", out)
+        with self.subTest("eisdir"):
+            with mock.patch.object(mod.os, "open", side_effect=OSError(errno.EISDIR, "Is a directory")):
+                rc, out = self.run_main()
+            self.assertEqual(rc, 1)
+            self.assertIn("must be a regular file", out)
+            self.assertNotIn("not a symlink", out)
+        with self.subTest("fstat non-regular closes fd"):
+            fake_stat = os.stat_result((stat.S_IFIFO | 0o600, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            with (
+                mock.patch.object(mod.os, "fstat", return_value=fake_stat),
+                mock.patch.object(mod.os, "close", wraps=os.close) as close_spy,
+            ):
+                rc, out = self.run_main()
+            self.assertEqual(rc, 1)
+            self.assertIn("must be a regular file", out)
+            self.assertNotIn("not a symlink", out)
+            close_spy.assert_called_once()
 
     def test_unparseable_content_fails_without_echo(self):
         with self.subTest("binary"):
@@ -107,9 +151,10 @@ class EnvAlignCheckTest(unittest.TestCase):
         with self.subTest("unreadable"):
             if os.name != "posix" or os.geteuid() == 0:
                 self.skipTest("needs a non-root POSIX user")
-            self.write_local("QUASARANK_DATABASE_URL=x\n", mode=0o000)
+            self.write_local("QUASARANK_DATABASE_URL=canary-unreadable-0451\n", mode=0o000)
             rc, out = self.run_main()
             self.assertEqual(rc, 1)
+            self.assertIn("mode 00, want 0600", out)
             self.assertIn("unreadable (", out)
             self.assertNotIn("canary-", out)
 

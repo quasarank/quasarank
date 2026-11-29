@@ -109,9 +109,9 @@ func ExpectedCatalogIssues(origin string) map[string][]string {
 		base + "/content/duplicate-meta-a":   {"duplicate-meta-description"},
 		base + "/content/duplicate-meta-b":   {"duplicate-meta-description"},
 
-		base + "/index/noindex-meta":      {"noindex-page"},
-		base + "/index/noindex-header":    {"noindex-page"},
-		base + "/index/canonicalized":     {"canonicalized-page"},
+		base + "/index/noindex-meta":       {"noindex-page"},
+		base + "/index/noindex-header":     {"noindex-page"},
+		base + "/index/canonicalized":      {"canonicalized-page"},
 		base + "/index/canonical-conflict": {"canonical-conflict", "canonicalized-page"},
 
 		base + "/status/not-found":             {"broken-page"},

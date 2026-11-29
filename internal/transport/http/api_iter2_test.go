@@ -25,12 +25,47 @@ import (
 	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
+	"github.com/quasarank/quasarank/internal/infra/db"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/provider"
 	"github.com/quasarank/quasarank/internal/testutil"
 	httpserver "github.com/quasarank/quasarank/internal/transport/http"
 )
+
+func openIter2TestBundle(t *testing.T, backend string) *db.Bundle {
+	t.Helper()
+	switch backend {
+	case config.DBProviderPostgres:
+		pool := openIter2TestPool(t)
+		return &db.Bundle{
+			Provider: config.DBProviderPostgres,
+			Projects: postgres.NewProjectRepository(pool),
+			Claims:   postgres.NewClaimStore(pool),
+			Context:  postgres.NewContextStore(pool),
+			Jobs:     postgres.NewJobsStore(pool),
+			Audits:   postgres.NewAuditRepository(pool),
+			Ping:     pool.Ping,
+			Close:    func() {}, // pool cleanup registered by openIter2TestPool
+		}
+	case config.DBProviderSQLite:
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderSQLite
+		cfg.SQLitePath = testutil.NewTempSQLitePath(t)
+		bundle, err := db.Open(ctx, cfg, 0)
+		if err != nil {
+			t.Fatalf("db.Open sqlite: %v", err)
+		}
+		t.Cleanup(bundle.Close)
+		return bundle
+	default:
+		t.Fatalf("unsupported backend %q", backend)
+		return nil
+	}
+}
 
 func openIter2TestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -212,7 +247,15 @@ func TestEventBroker_NonBlockingDropAndCleanClose(t *testing.T) {
 }
 
 func TestREST_ProjectsContextOnboardingAndRetiredSettings(t *testing.T) {
-	pool := openIter2TestPool(t)
+	for _, backend := range []string{config.DBProviderPostgres, config.DBProviderSQLite} {
+		t.Run(backend, func(t *testing.T) {
+			runRESTProjectsContextOnboardingTest(t, backend)
+		})
+	}
+}
+
+func runRESTProjectsContextOnboardingTest(t *testing.T, backend string) {
+	bundle := openIter2TestBundle(t, backend)
 
 	reg, err := provider.NewRegistry(config.DefaultConfig().APISwap, provider.LocalImplementations{})
 	if err != nil {
@@ -220,12 +263,12 @@ func TestREST_ProjectsContextOnboardingAndRetiredSettings(t *testing.T) {
 	}
 
 	var srv *httpserver.Server
-	projRepo := projects.NewPostgresRepository(pool)
-	projSvc := projects.NewService(projRepo)
-	ctxSvc := projctx.NewService(pool, projSvc)
-	jobsRepo := jobs.NewRepository(pool)
+	projSvc := projects.NewService(bundle.Projects)
+	ctxSvc := projctx.NewService(bundle.Context, projSvc)
+	jobsStore := bundle.Jobs
+	jobsRepo := jobs.NewRepository(jobsStore)
 	broker := httpserver.NewEventBroker()
-	jobsEng := jobs.NewEngine(pool, broker, jobs.EngineConfig{})
+	jobsEng := jobs.NewEngine(jobsStore, broker, jobs.EngineConfig{})
 	ngClient := netguard.NewTestClientAllowLoopback()
 	scraperSvc := scrape.New(ngClient, func() domain.PageRenderer {
 		if srv == nil {
@@ -240,7 +283,7 @@ func TestREST_ProjectsContextOnboardingAndRetiredSettings(t *testing.T) {
 	srv, err = httpserver.New(httpserver.Options{
 		Version:        "0.2.0-test",
 		Registry:       reg,
-		DBPing:         pool.Ping,
+		DBPing:         bundle.Ping,
 		EventBroker:    broker,
 		Projects:       projSvc,
 		JobsEngine:     jobsEng,
@@ -521,7 +564,15 @@ func (h sseTestJobHandler) Execute(ctx context.Context, exec *jobs.Execution) (j
 }
 
 func TestREST_ScrapeJobsSchedulesAndLiveSSEEvents(t *testing.T) {
-	pool := openIter2TestPool(t)
+	for _, backend := range []string{config.DBProviderPostgres, config.DBProviderSQLite} {
+		t.Run(backend, func(t *testing.T) {
+			runRESTScrapeJobsSchedulesSSETest(t, backend)
+		})
+	}
+}
+
+func runRESTScrapeJobsSchedulesSSETest(t *testing.T, backend string) {
+	bundle := openIter2TestBundle(t, backend)
 
 	// Loopback HTML site for scraper endpoints.
 	var siteServer *httptest.Server
@@ -545,10 +596,10 @@ func TestREST_ScrapeJobsSchedulesAndLiveSSEEvents(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	broker := httpserver.NewEventBroker()
-	projRepo := projects.NewPostgresRepository(pool)
-	projSvc := projects.NewService(projRepo)
-	jobsRepo := jobs.NewRepository(pool)
-	jobsEng := jobs.NewEngine(pool, broker, jobs.EngineConfig{
+	projSvc := projects.NewService(bundle.Projects)
+	jobsStore := bundle.Jobs
+	jobsRepo := jobs.NewRepository(jobsStore)
+	jobsEng := jobs.NewEngine(jobsStore, broker, jobs.EngineConfig{
 		Concurrency:          2,
 		PollInterval:         50 * time.Millisecond,
 		WatchdogInterval:     time.Hour,
@@ -572,7 +623,7 @@ func TestREST_ScrapeJobsSchedulesAndLiveSSEEvents(t *testing.T) {
 		WriteTimeout:      120 * time.Millisecond,
 		HeartbeatInterval: 50 * time.Millisecond,
 		Registry:          reg,
-		DBPing:            pool.Ping,
+		DBPing:            bundle.Ping,
 		EventBroker:       broker,
 		Projects:          projSvc,
 		JobsEngine:        jobsEng,

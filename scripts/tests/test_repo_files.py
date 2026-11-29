@@ -33,6 +33,9 @@ GITIGNORE_ENTRIES = [
     ".worktrees/",
     ".idea/",
     ".vscode/",
+    "*.db",
+    "*.db-wal",
+    "*.db-shm",
 ]
 
 MIT_LICENSE = """MIT License
@@ -165,8 +168,15 @@ class RepoFilesTest(unittest.TestCase):
             self.assertIn(job, ci)
         self.assertIn("make clean-room-check", ci)
         self.assertIn("unittest discover", ci)
+        test_dsn_re = re.compile(
+            r"QUASARANK_TEST_DATABASE_URL:\s*postgres://[^\s]+/[A-Za-z0-9_]+_test(?:\?|$)",
+            re.M,
+        )
         for job in ("placeholder-go-test", "full-verify"):
-            self.assertIn("QUASARANK_TEST_DATABASE_URL: postgres://", self._job(ci, job))
+            self.assertRegex(self._job(ci, job), test_dsn_re)
+        full = self._job(ci, "full-verify")
+        self.assertIn("gofmt -l .", full)
+        self.assertLess(full.index("gofmt -l ."), full.index("go vet ./..."))
         self.assertNotIn("LAB_TEST_DATABASE_URL", ci)
         self.assertIn("scripts/release-notes.py", rel)
         self.assertLess(rel.index("scripts/release-notes.py"), rel.index("go build"))
@@ -229,16 +239,16 @@ class RepoFilesTest(unittest.TestCase):
         self.assertEqual(readme.count(f"]({site}/)"), 2)
         self.assertEqual(readme.count(f"]({docs})"), 4)
         self.assertIn("(`~/.config/quasarank/.env` on Linux)", readme)
-        self.assertEqual(re.findall(r"^(\d)\. ", readme, re.M), ["1", "2", "3", "4"])
-        order = ["quasarank config init", "QUASARANK_DATABASE_URL=postgres://", "quasarank web", '"args": ["mcp", "--stdio"]']
+        self.assertEqual(re.findall(r"^(\d)\. ", readme, re.M), ["1", "2"])
+        order = ["quasarank web", "quasarank config init", "QUASARANK_DATABASE_URL=postgres://", '"args": ["mcp", "--stdio"]']
         self.assertEqual([readme.index(s) for s in order], sorted(readme.index(s) for s in order))
         blocks = re.findall(r"```json\n(.*?)\n```", readme, re.S)
         self.assertEqual(len(blocks), 1)
         self.assertEqual(len(blocks[0].splitlines()), 7)
         self.assertEqual(json.loads(blocks[0]), json.loads((REPO / "plugins/.mcp.json").read_text()))
-        for needle in ("PostgreSQL 16", "127.0.0.1:7813:5432", "127.0.0.1:7810"):
+        for needle in ("SQLite", "PostgreSQL 16", "127.0.0.1:7810"):
             self.assertIn(needle, readme, needle)
-        for moved in ("SHA256SUMS", "sha256sum", "make db-init", "make build", "mcp token generate",
+        for moved in ("docker run", "SHA256SUMS", "sha256sum", "make db-init", "make build", "mcp token generate",
                       "QUASARANK_BUDGET_", ".mcp.http.json", "Roadmap"):
             self.assertNotIn(moved, readme, moved)
         for banned in ("open" + "quasar", "pro cloud"):
@@ -248,18 +258,24 @@ class RepoFilesTest(unittest.TestCase):
     def test_contributing_lists_gate_prerequisites(self):
         text = (REPO / ".github/CONTRIBUTING.md").read_text()
         for needle in ("npm --prefix ./web ci", "docker compose up -d && make db-init",
-                       "QUASARANK_TEST_DATABASE_URL", "legacy `LAB_TEST_DATABASE_URL`",
+                       "QUASARANK_DB_PROVIDER=postgres", "QUASARANK_TEST_DATABASE_URL",
+                       "SQLite", "schema_parity_test.go",
                        "scripts/env-align-check.py", "_test", "make restore-ui-placeholders"):
             self.assertIn(needle, text, needle)
+        self.assertNotIn("LAB_TEST_DATABASE_URL", text)
 
-    def test_lint_runs_env_align_check_first(self):
-        recipe = re.search(r"^lint:\n((?:\t.*\n)+)", (REPO / "Makefile").read_text(), re.M).group(1).splitlines()
+    def test_lint_runs_env_align_check_and_gofmt_before_go_vet(self):
+        make = (REPO / "Makefile").read_text()
+        recipe = re.search(r"^lint:\n((?:\t.*\n)+)", make, re.M).group(1).splitlines()
         self.assertEqual(recipe[0].strip(), "python3 ./scripts/env-align-check.py")
+        self.assertIn("gofmt -l .", recipe[1])
+        self.assertEqual(recipe[2].strip(), "go vet ./...")
+        self.assertNotIn("LAB_", make)
 
     def test_positioning_is_b2b_saas_everywhere(self):
         pins = {
             "README.md": ("Local-first, single-binary SEO and GEO workbench for B2B SaaS (MIT open-source edition). "
-                          "Built with Go, CLI, MCP server, embedded React UI, and PostgreSQL 16.",
+                          "Built with Go, CLI, MCP server, embedded React UI, and SQLite (default) or PostgreSQL 16.",
                           "SEO operators at growth-stage B2B SaaS companies (vertical SaaS, DevTools, security/compliance, "
                           "workflow, and AI-native B2B SaaS) and B2B SaaS agencies."),
             ".github/CONTRIBUTING.md": ("a local-first SEO and generative engine optimization (GEO) workbench for B2B SaaS teams.",

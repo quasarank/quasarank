@@ -138,6 +138,8 @@ func (c Config) SafeSummary() map[string]any {
 		"env_file_exists":      c.EnvFileExists,
 		"data_dir":             c.DataDir,
 		"cache_dir":            c.CacheDir,
+		"db_provider":          c.EffectiveDBProvider(),
+		"sqlite_path":          c.EffectiveSQLitePath(),
 		"database_url":         redactURL(c.DatabaseURL),
 		"master_key_set":       c.MasterKey != "",
 		"db_max_conns":         c.DBMaxConns,

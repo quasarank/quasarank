@@ -27,6 +27,7 @@ db-init:
 
 lint:
 	python3 ./scripts/env-align-check.py
+	@bad="$$(gofmt -l .)"; if [ -n "$$bad" ]; then printf 'gofmt drift:\n%s\n' "$$bad" >&2; exit 1; fi
 	go vet ./...
 	npm --prefix ./web run lint
 	npm --prefix ./web run typecheck
@@ -139,7 +140,7 @@ purge: uninstall
 
 dev:
 	@set -euo pipefail; \
-	if [ -z "$${QUASARANK_ENV_FILE:-}" ] && [ -z "$${LAB_ENV_FILE:-}" ] && [ -f ./.env.local ]; then \
+	if [ -z "$${QUASARANK_ENV_FILE:-}" ] && [ -f ./.env.local ]; then \
 		export QUASARANK_ENV_FILE=./.env.local; \
 	fi; \
 	AIR_BIN=""; \
@@ -150,13 +151,13 @@ dev:
 	fi; \
 	cleanup() { \
 		trap - INT TERM EXIT; \
-		for pid in "$${WEB_PID:-}" "$${LAB_PID:-}"; do \
+		for pid in "$${WEB_PID:-}" "$${BACKEND_PID:-}"; do \
 			if [ -n "$$pid" ]; then \
 				kill -TERM -- "-$$pid" 2>/dev/null || kill -TERM "$$pid" 2>/dev/null || true; \
 			fi; \
 		done; \
 		wait "$${WEB_PID:-}" 2>/dev/null || true; \
-		wait "$${LAB_PID:-}" 2>/dev/null || true; \
+		wait "$${BACKEND_PID:-}" 2>/dev/null || true; \
 	}; \
 	trap cleanup INT TERM EXIT; \
 	if [ -n "$$AIR_BIN" ]; then \
@@ -164,10 +165,10 @@ dev:
 	else \
 		setsid go run ./cmd/quasarank web --no-open & \
 	fi; \
-	LAB_PID=$$!; \
+	BACKEND_PID=$$!; \
 	setsid npm --prefix ./web run dev & \
 	WEB_PID=$$!; \
-	wait -n "$${LAB_PID}" "$${WEB_PID}"
+	wait -n "$${BACKEND_PID}" "$${WEB_PID}"
 
 clean-room-check: license-check
 	python3 ./scripts/clean-room-check.py

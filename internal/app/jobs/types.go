@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/quasarank/quasarank/internal/domain"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -55,7 +54,6 @@ const (
 	baseRetryBackoff       = 10 * time.Second
 	detachedPersistTimeout = 5 * time.Second
 	shutdownCleanupTimeout = 2 * time.Second
-	advisoryUnlockTimeout  = 3 * time.Second
 )
 
 // Status represents a state in the durable public.jobs state machine.
@@ -405,7 +403,7 @@ func cloneRawJSON(src json.RawMessage) json.RawMessage {
 }
 
 func normalizeJSONPayload(raw json.RawMessage, fieldName string) (json.RawMessage, error) {
-	cleaned := bytes.TrimSpace(postgres.SanitizeNULJSON(raw))
+	cleaned := bytes.TrimSpace(domain.SanitizeNULJSON(raw))
 	if len(cleaned) == 0 {
 		return json.RawMessage(`{}`), nil
 	}
@@ -416,7 +414,7 @@ func normalizeJSONPayload(raw json.RawMessage, fieldName string) (json.RawMessag
 }
 
 func normalizeOptionalJSON(raw json.RawMessage, fieldName string) (json.RawMessage, error) {
-	cleaned := bytes.TrimSpace(postgres.SanitizeNULJSON(raw))
+	cleaned := bytes.TrimSpace(domain.SanitizeNULJSON(raw))
 	if len(cleaned) == 0 {
 		return nil, nil
 	}

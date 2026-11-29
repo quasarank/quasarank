@@ -29,7 +29,10 @@ func TestResolveTestDatabaseURL_PrecedenceAndFailClosed(t *testing.T) {
 		c = "postgres://u:p@127.0.0.1:5432/c_test"
 		d = "postgres://u:p@127.0.0.1:5432/d_test"
 	)
-	const q, l = testutil.TestDatabaseURLKey, testutil.LegacyTestDatabaseURLKey
+	const (
+		q = testutil.TestDatabaseURLKey
+		l = "LAB_TEST_DATABASE_URL"
+	)
 	rows := []struct {
 		name    string
 		envQ    *string
@@ -38,19 +41,19 @@ func TestResolveTestDatabaseURL_PrecedenceAndFailClosed(t *testing.T) {
 		want    string
 		wantErr string // substring; "{path}" expands to the file path
 	}{
-		{"env canonical beats legacy", sp(a), sp(b), nil, a, ""},
+		{"env canonical", sp(a), nil, nil, a, ""},
+		{"env canonical ignores legacy", sp(a), sp(b), nil, a, ""},
 		{"env canonical is trimmed", sp("  " + a + "\n"), nil, nil, a, ""},
-		{"env legacy only", nil, sp(b), nil, b, ""},
-		{"env empty canonical falls to legacy", sp(""), sp(b), nil, b, ""},
-		{"env whitespace canonical fails closed", sp("   "), sp(b), nil, "", "QUASARANK_TEST_DATABASE_URL is set but blank in the environment"},
-		{"env whitespace legacy fails closed", nil, sp("\t"), nil, "", "LAB_TEST_DATABASE_URL is set but blank in the environment"},
-		{"env blank does not fall through", sp(""), nil, sp(q + "=" + c), "", "is set but blank in the environment"},
-		{"env tier beats file tier", nil, sp(b), sp(q + "=" + c), b, ""},
-		{"file canonical beats legacy", nil, nil, sp(l + "=" + d + "\n" + q + "=" + c), c, ""},
-		{"file grammar goes through ParseDotEnv", nil, nil, sp(`export ` + l + `="` + d + `" # note`), d, ""},
-		{"file quoted whitespace fails closed", nil, nil, sp(q + `="  "`), "", "is set but blank in {path}"},
-		{"file missing", nil, nil, nil, "", "QUASARANK_TEST_DATABASE_URL (or legacy LAB_TEST_DATABASE_URL) not found"},
-		{"file without the keys", nil, nil, sp("QUASARANK_OPENROUTER_API_KEY=canary-secret-0451"), "", "not found"},
+		{"env whitespace canonical fails closed", sp("   "), sp(b), nil, "", "testutil: QUASARANK_TEST_DATABASE_URL is set but blank in the environment"},
+		{"env blank does not fall through", sp(""), nil, sp(q + "=" + c), "", "testutil: QUASARANK_TEST_DATABASE_URL is set but blank in the environment"},
+		{"env tier beats file tier", sp(a), nil, sp(q + "=" + c), a, ""},
+		{"file canonical ignores legacy", nil, sp(b), sp(l + "=" + d + "\n" + q + "=" + c), c, ""},
+		{"file grammar goes through ParseDotEnv", nil, nil, sp(`export ` + q + `="` + c + `" # note`), c, ""},
+		{"file quoted whitespace fails closed", nil, nil, sp(q + `="  "`), "", "testutil: QUASARANK_TEST_DATABASE_URL is set but blank in {path}"},
+		{"file empty fails closed", nil, nil, sp(q + "="), "", "testutil: QUASARANK_TEST_DATABASE_URL is set but blank in {path}"},
+		{"ignores LAB_TEST_DATABASE_URL in env and file", nil, sp(b), sp(l + "=" + d), "", "testutil: QUASARANK_TEST_DATABASE_URL not found"},
+		{"file missing", nil, nil, nil, "", "testutil: QUASARANK_TEST_DATABASE_URL not found in the environment or {path}"},
+		{"file without the key", nil, nil, sp("QUASARANK_OPENROUTER_API_KEY=canary-secret-0451"), "", "testutil: QUASARANK_TEST_DATABASE_URL not found in the environment or {path}"},
 		{"file syntax error", nil, nil, sp(q + `="canary-unterminated-0451`), "", ".env.local:1"},
 	}
 	for _, r := range rows {
@@ -78,6 +81,9 @@ func TestResolveTestDatabaseURL_PrecedenceAndFailClosed(t *testing.T) {
 				want := strings.ReplaceAll(r.wantErr, "{path}", path)
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("error %q does not contain %q", err.Error(), want)
+				}
+				if strings.Contains(err.Error(), "LAB_TEST_DATABASE_URL") {
+					t.Fatalf("error mentions legacy LAB_TEST_DATABASE_URL: %q", err.Error())
 				}
 				if strings.Contains(err.Error(), "canary-") || strings.Contains(err.Error(), "postgres://") {
 					t.Fatalf("error leaks a value: %q", err.Error())
@@ -140,8 +146,62 @@ func TestEnvLocalPath_IsModuleRootEnvLocal(t *testing.T) {
 func TestLoadTestDatabaseURL_EnvWinsOutsideModule(t *testing.T) {
 	const dsn = "postgres://u:p@127.0.0.1:5432/x_test"
 	t.Chdir(t.TempDir())
-	t.Setenv(testutil.TestDatabaseURLKey, dsn)
+	t.Setenv(testutil.TestDatabaseURLKey, "  "+dsn+"\n")
 	if got := testutil.LoadTestDatabaseURL(t); got != dsn {
-		t.Fatalf("LoadTestDatabaseURL did not return the environment value")
+		t.Fatalf("LoadTestDatabaseURL = %q, want %q", got, dsn)
+	}
+}
+
+func TestLoadTestDatabaseURL_FallsBackToModuleEnvLocal(t *testing.T) {
+	const dsn = "postgres://u:p@127.0.0.1:5432/file_test"
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env.local"), []byte(testutil.TestDatabaseURLKey+"="+dsn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	setEnv(t, testutil.TestDatabaseURLKey, nil)
+	if got := testutil.LoadTestDatabaseURL(t); got != dsn {
+		t.Fatalf("LoadTestDatabaseURL = %q, want %q", got, dsn)
+	}
+}
+
+func TestEnvLocalPath_FailsOutsideGoModule(t *testing.T) {
+	t.Chdir(t.TempDir())
+	got, err := testutil.EnvLocalPath()
+	if err == nil {
+		t.Fatalf("EnvLocalPath() = %q, want error outside go module", got)
+	}
+	if !strings.Contains(err.Error(), "go.mod not found above") {
+		t.Fatalf("EnvLocalPath() error = %q, want substring %q", err.Error(), "go.mod not found above")
+	}
+}
+
+func TestEnvLocalPath_SkipsDirectoryNamedGoMod(t *testing.T) {
+	root := t.TempDir()
+	if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+		root = realRoot
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(filepath.Join(sub, "go.mod"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	got, err := testutil.EnvLocalPath()
+	if err != nil {
+		t.Fatalf("EnvLocalPath() returned unexpected error: %v", err)
+	}
+	want := filepath.Join(root, ".env.local")
+	if got != want {
+		t.Fatalf("EnvLocalPath() = %q, want %q", got, want)
 	}
 }

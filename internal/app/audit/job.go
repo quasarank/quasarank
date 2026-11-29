@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/domain"
@@ -723,15 +722,11 @@ func classifyAuditErrorCode(err error) domain.AuditErrorCode {
 		return domain.AuditErrorCancelled
 	case errors.Is(err, context.DeadlineExceeded):
 		return domain.AuditErrorStepTimeout
-	case errors.Is(err, errThrottleCheckpointFailed):
+	case errors.Is(err, errThrottleCheckpointFailed), errors.Is(err, domain.ErrDatabase):
 		return domain.AuditErrorDBError
 	case errors.Is(err, domain.ErrBlockedTarget), errors.Is(err, domain.ErrValidation):
 		return domain.AuditErrorWorkflowInternal
 	default:
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			return domain.AuditErrorDBError
-		}
 		return domain.AuditErrorUnknown
 	}
 }

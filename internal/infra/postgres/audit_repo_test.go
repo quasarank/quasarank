@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
@@ -1025,6 +1027,14 @@ func TestAuditRepository_CrawlerCredentials_UpsertListGetDelete(t *testing.T) {
 		t.Fatalf("UpsertCrawlerCredential(bad provider) error = %v, want ErrValidation", err)
 	}
 
+	// NOT NULL violation (unmapped SQLSTATE 23502) -> wrapped with domain.ErrDatabase.
+	if _, err := repo.UpsertCrawlerCredential(ctx, domain.StoredCrawlerCredential{
+		ProjectID: projID, Host: "nullsecret.example.com", Provider: "cookie",
+		SecretPayloadEnc: nil,
+	}); !errors.Is(err, domain.ErrDatabase) {
+		t.Fatalf("UpsertCrawlerCredential(nil secret) error = %v, want ErrDatabase", err)
+	}
+
 	expires := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	first, err := repo.UpsertCrawlerCredential(ctx, domain.StoredCrawlerCredential{
 		ProjectID: projID, Host: "App.Example.com", Provider: "cookie",
@@ -1278,5 +1288,76 @@ func TestAuditRepository_LighthouseCandidatesResultsAndProgress(t *testing.T) {
 		AuditID: uuid.New(), PageID: rootID, Strategy: "desktop",
 	}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("UpsertLighthouseResult(missing audit) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMapAuditPGError_ClassificationAndContextPassthrough(t *testing.T) {
+	// Unmapped *pgconn.PgError codes (including Begin/Commit codes like 40001 and 53300)
+	// must wrap domain.ErrDatabase while retaining the underlying *pgconn.PgError.
+	for _, tc := range []struct {
+		code string
+		msg  string
+	}{
+		{code: "40001", msg: "could not serialize access due to concurrent update"},
+		{code: "40P01", msg: "deadlock detected"},
+		{code: "53300", msg: "sorry, too many clients already"},
+		{code: "57P01", msg: "terminating connection due to administrator command"},
+	} {
+		raw := &pgconn.PgError{Code: tc.code, Message: tc.msg}
+		mapped := postgres.MapAuditPGErrorForTest(raw)
+		if !errors.Is(mapped, domain.ErrDatabase) {
+			t.Fatalf("MapAuditPGError(%s) = %v, want domain.ErrDatabase", tc.code, mapped)
+		}
+		var outPG *pgconn.PgError
+		if !errors.As(mapped, &outPG) || outPG.Code != tc.code {
+			t.Fatalf("MapAuditPGError(%s) lost underlying *pgconn.PgError: %v", tc.code, mapped)
+		}
+		// Ensure wrapping in a tx error message preserves domain.ErrDatabase.
+		txWrapped := fmt.Errorf("audit_repo: commit create tx: %w", mapped)
+		if !errors.Is(txWrapped, domain.ErrDatabase) {
+			t.Fatalf("wrapped MapAuditPGError(%s) lost domain.ErrDatabase: %v", tc.code, txWrapped)
+		}
+	}
+
+	// Context errors must pass through unwrapped without becoming domain.ErrDatabase.
+	for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		got := postgres.MapAuditPGErrorForTest(ctxErr)
+		if !errors.Is(got, ctxErr) {
+			t.Fatalf("MapAuditPGError(%v) = %v, want %v", ctxErr, got, ctxErr)
+		}
+		if errors.Is(got, domain.ErrDatabase) {
+			t.Fatalf("MapAuditPGError(%v) unexpectedly wrapped domain.ErrDatabase: %v", ctxErr, got)
+		}
+	}
+
+	// Mapped SQLSTATE codes and ErrNoRows retain their domain sentinels.
+	if got := postgres.MapAuditPGErrorForTest(pgx.ErrNoRows); !errors.Is(got, domain.ErrNotFound) {
+		t.Fatalf("MapAuditPGError(ErrNoRows) = %v, want ErrNotFound", got)
+	}
+	if got := postgres.MapAuditPGErrorForTest(&pgconn.PgError{Code: "23505", Message: "dup"}); !errors.Is(got, domain.ErrConflict) {
+		t.Fatalf("MapAuditPGError(23505) = %v, want ErrConflict", got)
+	}
+	if got := postgres.MapAuditPGErrorForTest(&pgconn.PgError{Code: "23503", Message: "fk"}); !errors.Is(got, domain.ErrNotFound) {
+		t.Fatalf("MapAuditPGError(23503) = %v, want ErrNotFound", got)
+	}
+	if got := postgres.MapAuditPGErrorForTest(&pgconn.PgError{Code: "23514", Message: "check"}); !errors.Is(got, domain.ErrValidation) {
+		t.Fatalf("MapAuditPGError(23514) = %v, want ErrValidation", got)
+	}
+
+	// Real repository Begin path preserves context.Canceled untouched (not ErrDatabase).
+	pool := openAuditTestPool(t)
+	repo := postgres.NewAuditRepository(pool)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := repo.CreateAuditWithJob(canceledCtx, domain.CreateAuditRecordInput{
+		ProjectID: uuid.New(),
+		StartURL:  "https://canceled.example.com/",
+		Config:    domain.AuditConfig{MaxPages: 10, LighthouseStrategy: "none"},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("CreateAuditWithJob(canceled ctx) error = %v, want context.Canceled", err)
+	}
+	if errors.Is(err, domain.ErrDatabase) {
+		t.Fatalf("CreateAuditWithJob(canceled ctx) unexpectedly wrapped domain.ErrDatabase: %v", err)
 	}
 }

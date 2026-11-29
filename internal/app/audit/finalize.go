@@ -18,7 +18,6 @@ import (
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/provider"
 )
 
@@ -702,7 +701,7 @@ func runExtPageAnalyzer(
 		}
 
 		for _, extIss := range resp.Result.Issues {
-			code := strings.TrimSpace(postgres.SanitizeNUL(extIss.Code))
+			code := strings.TrimSpace(domain.SanitizeNUL(extIss.Code))
 			if code == "" {
 				continue
 			}
@@ -710,7 +709,7 @@ func runExtPageAnalyzer(
 			if !sev.IsValid() {
 				sev = domain.IssueSeverityInfo
 			}
-			msg := postgres.SanitizeNUL(extIss.Message)
+			msg := domain.SanitizeNUL(extIss.Message)
 			pageID := p.ID
 			issues = append(issues, DetectedIssue{
 				IssueType: code,
@@ -762,7 +761,7 @@ func readCachedHTMLSnippet(cache *filecache.Store, auditID uuid.UUID, pageID str
 		headers = obj.Headers
 	}
 
-	snippet = boundUTF8Bytes(postgres.SanitizeNUL(snippet), MaxExtHTMLSnippetBytes)
+	snippet = boundUTF8Bytes(domain.SanitizeNUL(snippet), MaxExtHTMLSnippetBytes)
 	return snippet, headers
 }
 

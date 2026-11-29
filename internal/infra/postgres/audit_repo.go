@@ -101,7 +101,7 @@ func (r *AuditRepository) CreateAuditWithJob(ctx context.Context, in domain.Crea
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.Audit{}, fmt.Errorf("audit_repo: begin create tx: %w", err)
+		return domain.Audit{}, fmt.Errorf("audit_repo: begin create tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -146,7 +146,7 @@ func (r *AuditRepository) CreateAuditWithJob(ctx context.Context, in domain.Crea
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return domain.Audit{}, fmt.Errorf("audit_repo: commit create tx: %w", err)
+		return domain.Audit{}, fmt.Errorf("audit_repo: commit create tx: %w", mapAuditPGError(err))
 	}
 	return audit, nil
 }
@@ -202,7 +202,7 @@ func (r *AuditRepository) UpdateProbeResult(ctx context.Context, auditID uuid.UU
 func (r *AuditRepository) SaveDiscoveryAndSeedFrontier(ctx context.Context, in domain.SeedFrontierInput) (int, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("audit_repo: begin discovery seed tx: %w", err)
+		return 0, fmt.Errorf("audit_repo: begin discovery seed tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -307,7 +307,7 @@ func (r *AuditRepository) SaveDiscoveryAndSeedFrontier(ctx context.Context, in d
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("audit_repo: commit discovery seed tx: %w", err)
+		return 0, fmt.Errorf("audit_repo: commit discovery seed tx: %w", mapAuditPGError(err))
 	}
 	return seededCount, nil
 }
@@ -372,7 +372,7 @@ func (r *AuditRepository) UpdatePhaseAndProgress(
 func (r *AuditRepository) ClaimChunk(ctx context.Context, auditID uuid.UUID, chunkNo, limit, pagesLeft int) (domain.ClaimedChunk, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: begin claim chunk tx: %w", err)
+		return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: begin claim chunk tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -403,7 +403,7 @@ func (r *AuditRepository) ClaimChunk(ctx context.Context, auditID uuid.UUID, chu
 
 	if len(existing) > 0 {
 		if err := tx.Commit(ctx); err != nil {
-			return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit claim retry tx: %w", err)
+			return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit claim retry tx: %w", mapAuditPGError(err))
 		}
 		return domain.ClaimedChunk{URLs: existing, IsRetry: true}, nil
 	}
@@ -419,14 +419,14 @@ func (r *AuditRepository) ClaimChunk(ctx context.Context, auditID uuid.UUID, chu
 	}
 	if crawledCount > 0 {
 		if err := tx.Commit(ctx); err != nil {
-			return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit claim done tx: %w", err)
+			return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit claim done tx: %w", mapAuditPGError(err))
 		}
 		return domain.ClaimedChunk{URLs: []domain.ClaimedURL{}, IsRetry: true}, nil
 	}
 
 	if limit <= 0 || pagesLeft <= 0 {
 		if err := tx.Commit(ctx); err != nil {
-			return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit empty claim tx: %w", err)
+			return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit empty claim tx: %w", mapAuditPGError(err))
 		}
 		return domain.ClaimedChunk{URLs: []domain.ClaimedURL{}, IsRetry: false}, nil
 	}
@@ -502,7 +502,7 @@ func (r *AuditRepository) ClaimChunk(ctx context.Context, auditID uuid.UUID, chu
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit fresh claim tx: %w", err)
+		return domain.ClaimedChunk{}, fmt.Errorf("audit_repo: commit fresh claim tx: %w", mapAuditPGError(err))
 	}
 	return domain.ClaimedChunk{URLs: urls, IsRetry: false}, nil
 }
@@ -513,7 +513,7 @@ func (r *AuditRepository) ClaimChunk(ctx context.Context, auditID uuid.UUID, chu
 func (r *AuditRepository) RecordBatch(ctx context.Context, auditID uuid.UUID, in domain.RecordBatchInput) (domain.FrontierStats, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.FrontierStats{}, fmt.Errorf("audit_repo: begin record batch tx: %w", err)
+		return domain.FrontierStats{}, fmt.Errorf("audit_repo: begin record batch tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -523,7 +523,7 @@ func (r *AuditRepository) RecordBatch(ctx context.Context, auditID uuid.UUID, in
 	}
 	if domain.AuditStatus(status) != domain.AuditStatusRunning {
 		if err := tx.Commit(ctx); err != nil {
-			return domain.FrontierStats{}, fmt.Errorf("audit_repo: commit noop record batch tx: %w", err)
+			return domain.FrontierStats{}, fmt.Errorf("audit_repo: commit noop record batch tx: %w", mapAuditPGError(err))
 		}
 		return domain.FrontierStats{}, nil
 	}
@@ -720,7 +720,7 @@ func (r *AuditRepository) RecordBatch(ctx context.Context, auditID uuid.UUID, in
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return domain.FrontierStats{}, fmt.Errorf("audit_repo: commit record batch tx: %w", err)
+		return domain.FrontierStats{}, fmt.Errorf("audit_repo: commit record batch tx: %w", mapAuditPGError(err))
 	}
 	return stats, nil
 }
@@ -858,7 +858,7 @@ func (r *AuditRepository) InsertIssuesBatch(ctx context.Context, issues []domain
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("audit_repo: begin insert issues tx: %w", err)
+		return fmt.Errorf("audit_repo: begin insert issues tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -879,7 +879,7 @@ func (r *AuditRepository) InsertIssuesBatch(ctx context.Context, issues []domain
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("audit_repo: commit insert issues tx: %w", err)
+		return fmt.Errorf("audit_repo: commit insert issues tx: %w", mapAuditPGError(err))
 	}
 	return nil
 }
@@ -890,7 +890,7 @@ func (r *AuditRepository) InsertIssuesBatch(ctx context.Context, issues []domain
 func (r *AuditRepository) CompleteAuditAndPurgeTemp(ctx context.Context, auditID uuid.UUID, pagesCrawled int) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return false, fmt.Errorf("audit_repo: begin complete tx: %w", err)
+		return false, fmt.Errorf("audit_repo: begin complete tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -915,7 +915,7 @@ func (r *AuditRepository) CompleteAuditAndPurgeTemp(ctx context.Context, auditID
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("audit_repo: commit complete tx: %w", err)
+		return false, fmt.Errorf("audit_repo: commit complete tx: %w", mapAuditPGError(err))
 	}
 	return tag.RowsAffected() > 0, nil
 }
@@ -963,7 +963,7 @@ func (r *AuditRepository) FailAudit(ctx context.Context, auditID uuid.UUID, errC
 func (r *AuditRepository) CancelAuditAndPurgeTemp(ctx context.Context, projectID, auditID uuid.UUID) (domain.Audit, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.Audit{}, fmt.Errorf("audit_repo: begin cancel tx: %w", err)
+		return domain.Audit{}, fmt.Errorf("audit_repo: begin cancel tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -1002,7 +1002,7 @@ func (r *AuditRepository) CancelAuditAndPurgeTemp(ctx context.Context, projectID
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return domain.Audit{}, fmt.Errorf("audit_repo: commit cancel tx: %w", err)
+		return domain.Audit{}, fmt.Errorf("audit_repo: commit cancel tx: %w", mapAuditPGError(err))
 	}
 	return updated, nil
 }
@@ -1011,7 +1011,7 @@ func (r *AuditRepository) CancelAuditAndPurgeTemp(ctx context.Context, projectID
 func (r *AuditRepository) DeleteAudit(ctx context.Context, projectID, auditID uuid.UUID) ([]string, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("audit_repo: begin delete tx: %w", err)
+		return nil, fmt.Errorf("audit_repo: begin delete tx: %w", mapAuditPGError(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -1056,7 +1056,7 @@ func (r *AuditRepository) DeleteAudit(ctx context.Context, projectID, auditID uu
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("audit_repo: commit delete tx: %w", err)
+		return nil, fmt.Errorf("audit_repo: commit delete tx: %w", mapAuditPGError(err))
 	}
 	return cacheKeys, nil
 }
@@ -2185,6 +2185,9 @@ func mapAuditPGError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ErrNotFound
 	}
@@ -2197,6 +2200,8 @@ func mapAuditPGError(err error) error {
 			return fmt.Errorf("%w: %s", domain.ErrNotFound, pgErr.Message)
 		case pgCodeCheckViolation:
 			return fmt.Errorf("%w: %s", domain.ErrValidation, pgErr.Message)
+		default:
+			return fmt.Errorf("%w: %w", domain.ErrDatabase, err)
 		}
 	}
 	return err

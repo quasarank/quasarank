@@ -25,10 +25,18 @@ const (
 	DefaultOAuthCallbackPort       = 7812
 	DefaultDBMaxConns        int32 = 10
 	MaxDBMaxConns            int32 = 10
+	DBProviderSQLite               = "sqlite"
+	DBProviderPostgres             = "postgres"
+	DefaultSQLiteFilename          = "quasarank.db"
 	FormatText                     = "text"
 	FormatJSON                     = "json"
 	DefaultFormat                  = FormatText
 	DefaultAPITimeoutMS            = 15000
+
+	configTierDefault = 0
+	configTierDotEnv  = 1
+	configTierEnv     = 2
+	configTierFlag    = 3
 
 	DefaultOpenRouterBaseURL        = "https://openrouter.ai/api/v1"
 	DefaultBudgetSingleCallUSDLimit = 2.0
@@ -47,15 +55,19 @@ const (
 
 // Config holds the fully resolved runtime configuration.
 type Config struct {
-	ConfigDir     string
-	EnvFile       string
-	EnvFileExists bool
-	DataDir       string
-	CacheDir      string
-	DatabaseURL   string `json:"-"`
-	MasterKey     string `json:"-"`
-	DBMaxConns    int32
-	Format        string
+	ConfigDir      string
+	EnvFile        string
+	EnvFileExists  bool
+	DataDir        string
+	CacheDir       string
+	DBProvider     string
+	SQLitePath     string
+	DatabaseURL    string `json:"-"`
+	dbProviderTier int
+	dbURLTier      int
+	MasterKey      string `json:"-"`
+	DBMaxConns     int32
+	Format         string
 	// OutboundEgressMode selects the outbound network policy: strict or loopback_only.
 	OutboundEgressMode string
 	Server             ServerConfig
@@ -194,6 +206,8 @@ type FlagOverrides struct {
 	DataDir           *string
 	CacheDir          *string
 	EnvFile           *string
+	DBProvider        *string
+	SQLitePath        *string
 	DatabaseURL       *string
 	DBMaxConns        *int32
 	Format            *string
@@ -204,6 +218,37 @@ type FlagOverrides struct {
 	APIKey            *string
 	APITimeoutMS      *int
 	APIFallbackPolicy *string
+}
+
+// EffectiveDBProvider returns the resolved database backend ("sqlite" or "postgres")
+// according to the tier-aware precedence between DBProvider and DatabaseURL.
+func (c Config) EffectiveDBProvider() string {
+	provider := strings.ToLower(strings.TrimSpace(c.DBProvider))
+	hasURL := strings.TrimSpace(c.DatabaseURL) != ""
+	switch provider {
+	case DBProviderPostgres:
+		return DBProviderPostgres
+	case DBProviderSQLite:
+		if hasURL && c.dbURLTier > c.dbProviderTier {
+			return DBProviderPostgres
+		}
+		return DBProviderSQLite
+	default:
+		if hasURL {
+			return DBProviderPostgres
+		}
+		return DBProviderSQLite
+	}
+}
+
+// EffectiveSQLitePath returns the resolved SQLite database file path.
+// When SQLitePath is non-empty, it returns the trimmed, home-expanded override;
+// otherwise it returns filepath.Join(c.DataDir, DefaultSQLiteFilename).
+func (c Config) EffectiveSQLitePath() string {
+	if trimmed := strings.TrimSpace(c.SQLitePath); trimmed != "" {
+		return expandHome(trimmed)
+	}
+	return filepath.Join(c.DataDir, DefaultSQLiteFilename)
 }
 
 // DefaultConfigDir returns the XDG configuration directory for Quasarank:
@@ -324,10 +369,10 @@ func ResolveEnvFile(flags FlagOverrides) (path string, explicit bool, err error)
 		}
 		return expandHome(trimmed), true, nil
 	}
-	if v, name, set := LookupProcessEnv("LAB_ENV_FILE"); set && v != "" {
+	if v, set := LookupProcessEnv("QUASARANK_ENV_FILE"); set && v != "" {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
-			return "", false, fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return "", false, fmt.Errorf("%w: QUASARANK_ENV_FILE must not be blank", domain.ErrValidation)
 		}
 		return expandHome(trimmed), true, nil
 	}
@@ -336,9 +381,8 @@ func ResolveEnvFile(flags FlagOverrides) (path string, explicit bool, err error)
 
 // Load resolves configuration with strict precedence:
 // CLI Flags > Process ENV > .env file > Defaults.
-// Within Process ENV and within the .env file, QUASARANK_* takes precedence over LAB_*.
 // During go test (testing.Testing() == true), the implicit host DefaultEnvFile() is skipped
-// unless an explicit env file is passed via FlagOverrides.EnvFile or QUASARANK_ENV_FILE/LAB_ENV_FILE.
+// unless an explicit env file is passed via FlagOverrides.EnvFile or QUASARANK_ENV_FILE.
 func Load(flags FlagOverrides) (Config, error) {
 	cfg := DefaultConfig()
 
@@ -373,18 +417,25 @@ func Load(flags FlagOverrides) (Config, error) {
 	return cfg, nil
 }
 
-// resolveTiered enforces tier precedence (Process ENV > .env) before QUASARANK_* > LAB_* alias preference.
-func resolveTiered(dotEnv map[string]string, labName string) (value, name string) {
-	if v, k, set := LookupProcessEnv(labName); set && v != "" {
-		return v, k
+// resolveTieredWithTier enforces tier precedence (Process ENV > .env),
+// returning the winning tier alongside the non-empty value.
+func resolveTieredWithTier(dotEnv map[string]string, key string) (value string, tier int) {
+	if v, set := LookupProcessEnv(key); set && v != "" {
+		return v, configTierEnv
 	}
-	if v, k, set := LookupDotEnv(dotEnv, labName); set && v != "" {
-		return v, k
+	if v, set := LookupDotEnv(dotEnv, key); set && v != "" {
+		return v, configTierDotEnv
 	}
-	return "", ""
+	return "", configTierDefault
 }
 
-func resolveDirOption(flagVal *string, flagLabel string, dotEnv map[string]string, labName string) (string, bool, error) {
+// resolveTiered enforces tier precedence (Process ENV > .env).
+func resolveTiered(dotEnv map[string]string, key string) string {
+	v, _ := resolveTieredWithTier(dotEnv, key)
+	return v
+}
+
+func resolveDirOption(flagVal *string, flagLabel string, dotEnv map[string]string, key string) (string, bool, error) {
 	if flagVal != nil {
 		trimmed := strings.TrimSpace(*flagVal)
 		if trimmed == "" {
@@ -392,10 +443,10 @@ func resolveDirOption(flagVal *string, flagLabel string, dotEnv map[string]strin
 		}
 		return expandHome(trimmed), true, nil
 	}
-	if v, name := resolveTiered(dotEnv, labName); v != "" {
+	if v := resolveTiered(dotEnv, key); v != "" {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
-			return "", false, fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return "", false, fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, key)
 		}
 		return expandHome(trimmed), true, nil
 	}
@@ -403,7 +454,7 @@ func resolveDirOption(flagVal *string, flagLabel string, dotEnv map[string]strin
 }
 
 func applyTieredEnv(cfg *Config, dotEnv map[string]string, flags FlagOverrides) error {
-	dataDir, dataDirExplicit, err := resolveDirOption(flags.DataDir, "data_dir", dotEnv, "LAB_DATA_DIR")
+	dataDir, dataDirExplicit, err := resolveDirOption(flags.DataDir, "data_dir", dotEnv, "QUASARANK_DATA_DIR")
 	if err != nil {
 		return err
 	}
@@ -411,7 +462,7 @@ func applyTieredEnv(cfg *Config, dotEnv map[string]string, flags FlagOverrides) 
 		cfg.DataDir = dataDir
 	}
 
-	cacheDir, cacheDirExplicit, err := resolveDirOption(flags.CacheDir, "cache_dir", dotEnv, "LAB_CACHE_DIR")
+	cacheDir, cacheDirExplicit, err := resolveDirOption(flags.CacheDir, "cache_dir", dotEnv, "QUASARANK_CACHE_DIR")
 	if err != nil {
 		return err
 	}
@@ -421,145 +472,161 @@ func applyTieredEnv(cfg *Config, dotEnv map[string]string, flags FlagOverrides) 
 		cfg.CacheDir = filepath.Join(cfg.DataDir, "cache")
 	}
 
-	if v, _ := resolveTiered(dotEnv, "LAB_HOST"); v != "" {
+	sqlitePath, sqlitePathExplicit, err := resolveDirOption(flags.SQLitePath, "sqlite_path", dotEnv, "QUASARANK_SQLITE_PATH")
+	if err != nil {
+		return err
+	}
+	if sqlitePathExplicit {
+		cfg.SQLitePath = sqlitePath
+	}
+
+	if v := resolveTiered(dotEnv, "QUASARANK_HOST"); v != "" {
 		cfg.Server.Host = v
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_PORT"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_PORT"); v != "" {
 		port, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil {
-			return fmt.Errorf("invalid %s %q: %w", name, v, err)
+			return fmt.Errorf("invalid QUASARANK_PORT %q: %w", v, err)
 		}
 		cfg.Server.Port = port
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_OAUTH_CALLBACK_PORT"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_OAUTH_CALLBACK_PORT"); v != "" {
 		port, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil {
-			return fmt.Errorf("invalid %s %q: %w", name, v, err)
+			return fmt.Errorf("invalid QUASARANK_OAUTH_CALLBACK_PORT %q: %w", v, err)
 		}
 		cfg.Server.OAuthCallbackPort = port
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_DATABASE_URL"); v != "" {
-		cfg.DatabaseURL = v
+	if v, tier := resolveTieredWithTier(dotEnv, "QUASARANK_DB_PROVIDER"); v != "" {
+		if strings.TrimSpace(v) == "" && flags.DBProvider == nil {
+			return fmt.Errorf("%w: QUASARANK_DB_PROVIDER must not be blank", domain.ErrValidation)
+		}
+		cfg.DBProvider = v
+		cfg.dbProviderTier = tier
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_MASTER_KEY"); v != "" {
+	if v, tier := resolveTieredWithTier(dotEnv, "QUASARANK_DATABASE_URL"); v != "" {
+		cfg.DatabaseURL = v
+		cfg.dbURLTier = tier
+	}
+	if v := resolveTiered(dotEnv, "QUASARANK_MASTER_KEY"); v != "" {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
-			return fmt.Errorf("invalid %s: must not be blank", name)
+			return errors.New("invalid QUASARANK_MASTER_KEY: must not be blank")
 		}
 		if _, err := parseMasterKey(trimmed); err != nil {
-			return fmt.Errorf("invalid %s: %w", name, err)
+			return fmt.Errorf("invalid QUASARANK_MASTER_KEY: %w", err)
 		}
 		cfg.MasterKey = trimmed
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_DB_MAX_CONNS"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_DB_MAX_CONNS"); v != "" {
 		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
 		if err != nil {
-			return fmt.Errorf("invalid %s %q: %w", name, v, err)
+			return fmt.Errorf("invalid QUASARANK_DB_MAX_CONNS %q: %w", v, err)
 		}
 		cfg.DBMaxConns = int32(n)
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_FORMAT"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_FORMAT"); v != "" {
 		cfg.Format = v
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_OUTBOUND_EGRESS_MODE"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_OUTBOUND_EGRESS_MODE"); v != "" {
 		if strings.TrimSpace(v) == "" {
-			return fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return fmt.Errorf("%w: QUASARANK_OUTBOUND_EGRESS_MODE must not be blank", domain.ErrValidation)
 		}
 		cfg.OutboundEgressMode = v
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_PAGESPEED_ENDPOINT"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_PAGESPEED_ENDPOINT"); v != "" {
 		if strings.TrimSpace(v) == "" {
-			return fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return fmt.Errorf("%w: QUASARANK_PAGESPEED_ENDPOINT must not be blank", domain.ErrValidation)
 		}
 		cfg.External.PageSpeed.Endpoint = strings.TrimSpace(v)
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_DATAFORSEO_BASE_URL"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_DATAFORSEO_BASE_URL"); v != "" {
 		if strings.TrimSpace(v) == "" {
-			return fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return fmt.Errorf("%w: QUASARANK_DATAFORSEO_BASE_URL must not be blank", domain.ErrValidation)
 		}
 		cfg.External.DataForSEO.BaseURL = strings.TrimSpace(v)
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_TREG_BASE_URL"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_TREG_BASE_URL"); v != "" {
 		if strings.TrimSpace(v) == "" {
-			return fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return fmt.Errorf("%w: QUASARANK_TREG_BASE_URL must not be blank", domain.ErrValidation)
 		}
 		cfg.External.Treg.BaseURL = strings.TrimSpace(v)
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_API_BASE_URL"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_API_BASE_URL"); v != "" {
 		cfg.APISwap.BaseURL = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_API_KEY"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_API_KEY"); v != "" {
 		cfg.APISwap.APIKey = v
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_API_TIMEOUT_MS"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_API_TIMEOUT_MS"); v != "" {
 		ms, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil {
-			return fmt.Errorf("invalid %s %q: %w", name, v, err)
+			return fmt.Errorf("invalid QUASARANK_API_TIMEOUT_MS %q: %w", v, err)
 		}
 		cfg.APISwap.TimeoutMS = ms
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_API_FALLBACK_POLICY"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_API_FALLBACK_POLICY"); v != "" {
 		cfg.APISwap.FallbackPolicy = v
 	}
 
-	if v, _ := resolveTiered(dotEnv, "LAB_DATAFORSEO_LOGIN"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_DATAFORSEO_LOGIN"); v != "" {
 		cfg.External.DataForSEO.Login = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_DATAFORSEO_PASSWORD"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_DATAFORSEO_PASSWORD"); v != "" {
 		cfg.External.DataForSEO.Password = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_TREG_TOKEN"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_TREG_TOKEN"); v != "" {
 		cfg.External.Treg.Token = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_OPENROUTER_API_KEY"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_OPENROUTER_API_KEY"); v != "" {
 		cfg.External.OpenRouter.APIKey = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_OPENROUTER_BASE_URL"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_OPENROUTER_BASE_URL"); v != "" {
 		cfg.External.OpenRouter.BaseURL = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_OPENROUTER_MODEL"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_OPENROUTER_MODEL"); v != "" {
 		cfg.External.OpenRouter.Model = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_CONTEXT_API_KEY"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_CONTEXT_API_KEY"); v != "" {
 		cfg.External.Context.APIKey = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_GOOGLE_OAUTH_CLIENT_ID"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_GOOGLE_OAUTH_CLIENT_ID"); v != "" {
 		cfg.External.GoogleOAuth.ClientID = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_GOOGLE_OAUTH_CLIENT_SECRET"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_GOOGLE_OAUTH_CLIENT_SECRET"); v != "" {
 		cfg.External.GoogleOAuth.ClientSecret = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_PAGESPEED_API_KEY"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_PAGESPEED_API_KEY"); v != "" {
 		cfg.External.PageSpeed.APIKey = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_WEB_BOT_AUTH_JWK"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_WEB_BOT_AUTH_JWK"); v != "" {
 		cfg.Crawler.WebBotAuthJWK = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_WEB_BOT_AUTH_ORIGIN"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_WEB_BOT_AUTH_ORIGIN"); v != "" {
 		cfg.Crawler.SignatureAgentOrigin = v
 	}
-	if v, _ := resolveTiered(dotEnv, "LAB_LIGHTHOUSE_CHROME_PATH"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_LIGHTHOUSE_CHROME_PATH"); v != "" {
 		cfg.Crawler.LighthouseChromePath = v
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_MCP_BEARER_TOKEN"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_MCP_BEARER_TOKEN"); v != "" {
 		token := strings.TrimSpace(v)
 		if token == "" {
 			// A set-but-blank variable must fail closed instead of silently disabling MCP auth.
-			return fmt.Errorf("invalid %s: %w", name, ErrInvalidMCPBearerToken)
+			return fmt.Errorf("invalid QUASARANK_MCP_BEARER_TOKEN: %w", ErrInvalidMCPBearerToken)
 		}
 		cfg.MCP.BearerToken = token
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_BUDGET_SINGLE_CALL_USD_LIMIT"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_BUDGET_SINGLE_CALL_USD_LIMIT"); v != "" {
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
-			return fmt.Errorf("invalid %s %q: %w", name, v, err)
+			return fmt.Errorf("invalid QUASARANK_BUDGET_SINGLE_CALL_USD_LIMIT %q: %w", v, err)
 		}
 		cfg.Budget.SingleCallUSDLimit = f
 	}
-	if v, name := resolveTiered(dotEnv, "LAB_BUDGET_DAILY_USD_LIMIT"); v != "" {
+	if v := resolveTiered(dotEnv, "QUASARANK_BUDGET_DAILY_USD_LIMIT"); v != "" {
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
-			return fmt.Errorf("invalid %s %q: %w", name, v, err)
+			return fmt.Errorf("invalid QUASARANK_BUDGET_DAILY_USD_LIMIT %q: %w", v, err)
 		}
 		cfg.Budget.DailyUSDLimit = f
 	}
@@ -571,12 +638,12 @@ func applyTieredEnv(cfg *Config, dotEnv map[string]string, flags FlagOverrides) 
 	slices.Sort(slotNames)
 
 	for _, slotName := range slotNames {
-		prefix := "LAB_API_CAP_" + slotToEnvToken(slotName)
+		prefix := "QUASARANK_API_CAP_" + slotToEnvToken(slotName)
 		slot := cfg.APISwap.Capabilities[slotName]
-		if v, _ := resolveTiered(dotEnv, prefix+"_MODE"); v != "" {
+		if v := resolveTiered(dotEnv, prefix+"_MODE"); v != "" {
 			slot.Mode = v
 		}
-		if v, _ := resolveTiered(dotEnv, prefix+"_ENDPOINT"); v != "" {
+		if v := resolveTiered(dotEnv, prefix+"_ENDPOINT"); v != "" {
 			slot.Endpoint = v
 		}
 		cfg.APISwap.Capabilities[slotName] = slot
@@ -585,8 +652,17 @@ func applyTieredEnv(cfg *Config, dotEnv map[string]string, flags FlagOverrides) 
 }
 
 func applyFlagOverrides(cfg *Config, flags FlagOverrides) {
+	if flags.DBProvider != nil {
+		cfg.DBProvider = *flags.DBProvider
+		cfg.dbProviderTier = configTierFlag
+	}
 	if flags.DatabaseURL != nil {
 		cfg.DatabaseURL = *flags.DatabaseURL
+		if *flags.DatabaseURL == "" {
+			cfg.dbURLTier = configTierDefault
+		} else {
+			cfg.dbURLTier = configTierFlag
+		}
 	}
 	if flags.DBMaxConns != nil {
 		cfg.DBMaxConns = *flags.DBMaxConns
@@ -621,6 +697,42 @@ func applyFlagOverrides(cfg *Config, flags FlagOverrides) {
 func (c *Config) Validate() error {
 	if c == nil {
 		return errors.New("config must not be nil")
+	}
+	if c.DBProvider != "" || c.dbProviderTier > configTierDefault {
+		normalizedProvider := strings.ToLower(strings.TrimSpace(c.DBProvider))
+		switch normalizedProvider {
+		case DBProviderSQLite, DBProviderPostgres:
+			c.DBProvider = normalizedProvider
+		case "":
+			return fmt.Errorf("%w: db_provider must not be blank", domain.ErrValidation)
+		default:
+			return fmt.Errorf("%w: db_provider must be %q or %q, got %q", domain.ErrValidation, DBProviderSQLite, DBProviderPostgres, c.DBProvider)
+		}
+	}
+	if c.SQLitePath != "" {
+		trimmedPath := strings.TrimSpace(c.SQLitePath)
+		if trimmedPath == "" {
+			return fmt.Errorf("%w: sqlite_path must not be blank", domain.ErrValidation)
+		}
+		c.SQLitePath = expandHome(trimmedPath)
+	}
+	if c.DatabaseURL != "" {
+		trimmedURL := strings.TrimSpace(c.DatabaseURL)
+		if trimmedURL == "" {
+			return fmt.Errorf("%w: database_url must not be blank", domain.ErrValidation)
+		}
+		c.DatabaseURL = trimmedURL
+	}
+	if c.DBProvider == DBProviderSQLite && c.DatabaseURL != "" && c.dbProviderTier == c.dbURLTier {
+		return fmt.Errorf("%w: db_provider %q conflicts with database_url at the same configuration tier", domain.ErrValidation, DBProviderSQLite)
+	}
+	if c.EffectiveDBProvider() == DBProviderPostgres {
+		if c.DatabaseURL == "" {
+			return fmt.Errorf("%w: db_provider %q requires a postgres:// or postgresql:// database_url", domain.ErrValidation, DBProviderPostgres)
+		}
+		if !isPostgresURL(c.DatabaseURL) {
+			return fmt.Errorf("%w: database_url must use a postgres:// or postgresql:// scheme (for SQLite, use QUASARANK_SQLITE_PATH)", domain.ErrValidation)
+		}
 	}
 	if c.DBMaxConns < 1 || c.DBMaxConns > MaxDBMaxConns {
 		return fmt.Errorf("db_max_conns must be between 1 and %d, got %d", MaxDBMaxConns, c.DBMaxConns)
@@ -798,4 +910,16 @@ func normalizeEndpointOverride(field, raw string) (string, error) {
 		return "", invalid
 	}
 	return trimmed, nil
+}
+
+func isPostgresURL(raw string) bool {
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "postgres://") && !strings.HasPrefix(lower, "postgresql://") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" {
+		return false
+	}
+	return u.Host != "" || u.Path != "" || u.RawQuery != ""
 }

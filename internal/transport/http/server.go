@@ -379,7 +379,9 @@ func (s *Server) buildRouter() http.Handler {
 	reportWidgetsServer := http.StripPrefix("/report-widgets/", http.FileServerFS(ui.ReportWidgetsFS()))
 	r.Handle("/report-widgets/*", reportWidgetsServer)
 
-	r.Handle("/*", s.spaAndTokenHandler())
+	// Mount the SPA/token fallback via NotFound rather than Handle("/*") so chi dispatches
+	// r.MethodNotAllowed (405) when an unsupported verb targets a registered route.
+	r.NotFound(s.spaAndTokenHandler().ServeHTTP)
 	return r
 }
 

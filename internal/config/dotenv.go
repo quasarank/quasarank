@@ -21,9 +21,13 @@ const (
 const envTemplate = `# Quasarank configuration template (.env)
 # Copy to ~/.config/quasarank/.env (or run ` + "`quasarank config init`" + `) with mode 0600.
 # Precedence: CLI Flags > Process ENV > .env file > Defaults.
-# Within each tier, QUASARANK_* takes precedence over legacy LAB_* aliases.
 
 # --- Storage & Database ---
+# Database backend: sqlite (default when QUASARANK_DATABASE_URL is empty) or postgres.
+# QUASARANK_DB_PROVIDER=sqlite
+# Optional SQLite file path override (defaults to <QUASARANK_DATA_DIR>/quasarank.db).
+# QUASARANK_SQLITE_PATH=
+# PostgreSQL 16+ connection URL (selects postgres when set and QUASARANK_DB_PROVIDER is unset).
 QUASARANK_DATABASE_URL=
 # Isolated *_test PostgreSQL DSN read by Go integration tests from .env.local.
 # QUASARANK_TEST_DATABASE_URL=
@@ -175,18 +179,13 @@ func LoadDotEnvFile(path string) (map[string]string, bool, error) {
 
 // UpsertDotEnvKey atomically inserts, updates, or deletes key in envFile with mode 0600,
 // preserving existing comments, blank lines, and unrelated keys in their original order.
-// When value is nil, key and any legacy LAB_ counterpart (for QUASARANK_<suffix>) are deleted.
+// When value is nil, key is deleted.
 func UpsertDotEnvKey(envFile, key string, value *string) error {
 	if strings.TrimSpace(envFile) == "" {
 		return fmt.Errorf("%w: env file path must not be empty", domain.ErrValidation)
 	}
 	if !isValidEnvKey(key) {
 		return fmt.Errorf("%w: invalid env variable name", domain.ErrValidation)
-	}
-
-	legacyKey := ""
-	if suffix, ok := strings.CutPrefix(key, PublicEnvPrefix); ok {
-		legacyKey = InternalEnvPrefix + suffix
 	}
 
 	var existingLines []string
@@ -211,7 +210,7 @@ func UpsertDotEnvKey(envFile, key string, value *string) error {
 	for _, line := range existingLines {
 		lineKey, isAssign := extractDotEnvLineKey(line)
 		if value == nil {
-			if isAssign && (lineKey == key || (legacyKey != "" && lineKey == legacyKey)) {
+			if isAssign && lineKey == key {
 				continue
 			}
 			outLines = append(outLines, line)

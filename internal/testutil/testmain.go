@@ -29,7 +29,7 @@ var scrubbedEnvKeys = []string{"DATABASE_URL"}
 
 // preservedEnvKeys lists exact keys (matched on the upper-cased key) that
 // survive the scrub even though they match a scrubbed family.
-var preservedEnvKeys = []string{"QUASARANK_TEST_DATABASE_URL", "LAB_TEST_DATABASE_URL"}
+var preservedEnvKeys = []string{"QUASARANK_TEST_DATABASE_URL"}
 
 // RunMain enforces fail-closed test isolation before executing m.Run().
 func RunMain(m *testing.M) int {

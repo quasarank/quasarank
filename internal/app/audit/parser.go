@@ -14,7 +14,6 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/quasarank/quasarank/internal/domain"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -609,18 +608,18 @@ func BuildCrawledPageResult(
 	rawBody []byte,
 	rateLimited bool,
 ) CrawledPageResult {
-	cleanURL := postgres.SanitizeNUL(url)
+	cleanURL := domain.SanitizeNUL(url)
 	pageID := domain.DeterministicAuditRowID(auditID.String(), cleanURL)
 
 	var xRobotsPtr *string
-	if clean := strings.TrimSpace(postgres.SanitizeNUL(xRobotsTag)); clean != "" {
+	if clean := strings.TrimSpace(domain.SanitizeNUL(xRobotsTag)); clean != "" {
 		v := clean
 		xRobotsPtr = &v
 	}
 
 	var redirPtr *string
 	if redirectURL != nil {
-		if clean := strings.TrimSpace(postgres.SanitizeNUL(*redirectURL)); clean != "" {
+		if clean := strings.TrimSpace(domain.SanitizeNUL(*redirectURL)); clean != "" {
 			v := clean
 			redirPtr = &v
 		}
@@ -628,7 +627,7 @@ func BuildCrawledPageResult(
 
 	var hdrCanonPtr *string
 	if headerCanonicalURL != nil {
-		if clean := strings.TrimSpace(postgres.SanitizeNUL(*headerCanonicalURL)); clean != "" {
+		if clean := strings.TrimSpace(domain.SanitizeNUL(*headerCanonicalURL)); clean != "" {
 			v := clean
 			hdrCanonPtr = &v
 		}
@@ -672,7 +671,7 @@ func BuildCrawledPageResult(
 
 	var canonicalPtr *string
 	if analysis.Canonical != nil && *analysis.Canonical != "" {
-		rawCanon := postgres.SanitizeNUL(*analysis.Canonical)
+		rawCanon := domain.SanitizeNUL(*analysis.Canonical)
 		if norm, ok := NormalizeURL(rawCanon, cleanURL, true); ok {
 			canonicalPtr = &norm
 		} else if rawCanon != "" {
@@ -732,8 +731,8 @@ func BuildCrawledPageResult(
 		StatusCode:         statusCode,
 		FetchClass:         fetchClass,
 		RedirectURL:        nil,
-		Title:              postgres.SanitizeNUL(analysis.Title),
-		MetaDescription:    postgres.SanitizeNUL(analysis.MetaDescription),
+		Title:              domain.SanitizeNUL(analysis.Title),
+		MetaDescription:    domain.SanitizeNUL(analysis.MetaDescription),
 		CanonicalURL:       canonicalPtr,
 		RobotsMeta:         sanitizeOptionalPtr(analysis.RobotsMeta),
 		XRobotsTag:         xRobotsPtr,
@@ -1054,7 +1053,7 @@ func sanitizeOptionalPtr(p *string) *string {
 	if p == nil {
 		return nil
 	}
-	clean := postgres.SanitizeNUL(*p)
+	clean := domain.SanitizeNUL(*p)
 	return &clean
 }
 

@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/net/html"
 
-	"github.com/quasarank/quasarank/internal/infra/postgres"
+	"github.com/quasarank/quasarank/internal/domain"
 )
 
 const (
@@ -73,7 +73,7 @@ func (b *textStreamBuffer) writeChunk(chunk string) {
 // NUL-sanitized and truncated cleanly on a word boundary within PerPageCharLimit runes.
 func extractHTML(rawHTML string) (title *string, text string) {
 	// Strip NUL bytes prior to HTML5 tokenization so raw 0x00 cannot turn into U+FFFD.
-	cleanHTML := postgres.SanitizeNUL(rawHTML)
+	cleanHTML := domain.SanitizeNUL(rawHTML)
 	if cleanHTML == "" {
 		return nil, ""
 	}
@@ -168,7 +168,7 @@ func extractHTML(rawHTML string) (title *string, text string) {
 			if ignoredDepth > 0 {
 				continue
 			}
-			chunk := postgres.SanitizeNUL(string(z.Text()))
+			chunk := domain.SanitizeNUL(string(z.Text()))
 			if chunk == "" {
 				continue
 			}
@@ -186,13 +186,13 @@ func extractHTML(rawHTML string) (title *string, text string) {
 	}
 
 done:
-	if rawTitle := collapseWhitespace(postgres.SanitizeNUL(titleBuf.String())); rawTitle != "" {
+	if rawTitle := collapseWhitespace(domain.SanitizeNUL(titleBuf.String())); rawTitle != "" {
 		t := rawTitle
 		title = &t
 	}
 
-	primary := postgres.SanitizeNUL(primaryBuf.buf.String())
-	boilerplate := postgres.SanitizeNUL(boilerplateBuf.buf.String())
+	primary := domain.SanitizeNUL(primaryBuf.buf.String())
+	boilerplate := domain.SanitizeNUL(boilerplateBuf.buf.String())
 
 	var selected string
 	if utf8.RuneCountInString(primary) >= MinPrimaryBodyRunes {

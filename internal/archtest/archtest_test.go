@@ -140,6 +140,12 @@ func TestCheckMakeTestEnv_FlagsEnvLoadingThatReachesTest(t *testing.T) {
 		if v.Msg == "" {
 			t.Errorf("violation %s:%d has an empty Msg", v.File, v.Line)
 		}
+		if !strings.Contains(v.Msg, "QUASARANK_TEST_DATABASE_URL") {
+			t.Errorf("violation %s:%d Msg %q must mention QUASARANK_TEST_DATABASE_URL", v.File, v.Line, v.Msg)
+		}
+		if strings.Contains(v.Msg, "LAB_TEST_DATABASE_URL") {
+			t.Errorf("violation %s:%d Msg %q must not mention legacy LAB_TEST_DATABASE_URL", v.File, v.Line, v.Msg)
+		}
 		lines = append(lines, v.Line)
 	}
 	if want := []int{1, 2, 9}; !reflect.DeepEqual(lines, want) {
@@ -189,6 +195,12 @@ func TestCheckEnvReadsUseAlias_Fixtures(t *testing.T) {
 		if v.Msg == "" {
 			t.Errorf("violation %s:%d has an empty Msg", v.File, v.Line)
 		}
+		if !strings.Contains(v.Msg, "QUASARANK_*") {
+			t.Errorf("violation %s:%d Msg %q must mention QUASARANK_*", v.File, v.Line, v.Msg)
+		}
+		if strings.Contains(v.Msg, `config.LookupEnv("LAB_...")`) {
+			t.Errorf("violation %s:%d Msg %q must not recommend legacy config.LookupEnv(\"LAB_...\")", v.File, v.Line, v.Msg)
+		}
 		lines = append(lines, v.Line)
 	}
 	if want := []int{6, 7}; !reflect.DeepEqual(lines, want) {
@@ -203,5 +215,127 @@ func TestRepo_EnvReadsUseConfigLookupEnv(t *testing.T) {
 	}
 	for _, v := range vs {
 		t.Error(v.String())
+	}
+}
+
+func TestRepo_DBDriverIsolation(t *testing.T) {
+	vs, err := archtest.CheckDBDriverIsolation(moduleRoot(t))
+	if err != nil {
+		t.Fatalf("CheckDBDriverIsolation: %v", err)
+	}
+	for _, v := range vs {
+		t.Error(v.String())
+	}
+}
+
+func TestCheckDBDriverIsolation(t *testing.T) {
+	root := t.TempDir()
+	writeFixture := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	// Disallowed: pgx in internal/app/foo/bar.go
+	writeFixture("internal/app/foo/bar.go", `package foo
+
+import (
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/quasarank/quasarank/internal/infra/postgres"
+)
+
+var _ *pgconn.PgError
+var _ = postgres.SanitizeNUL
+`)
+
+	// Disallowed: internal/infra/sqlite in internal/app/foo/baz.go
+	writeFixture("internal/app/foo/baz.go", `package foo
+
+import (
+	"github.com/quasarank/quasarank/internal/infra/sqlite"
+)
+
+var _ *sqlite.DB
+`)
+
+	// Disallowed: modernc.org/sqlite in internal/transport/cli/x.go
+	writeFixture("internal/transport/cli/x.go", `package cli
+
+import (
+	_ "modernc.org/sqlite"
+	"modernc.org/sqlite/lib"
+)
+
+var _ = sqlite3.SQLITE_OK
+`)
+
+	// Allowed: drivers in internal/infra/{postgres,sqlite,db}
+	writeFixture("internal/infra/postgres/ok.go", `package postgres
+
+import "github.com/jackc/pgx/v5/pgxpool"
+
+var _ *pgxpool.Pool
+`)
+	writeFixture("internal/infra/sqlite/ok.go", `package sqlite
+
+import (
+	_ "modernc.org/sqlite"
+	"modernc.org/sqlite/lib"
+)
+
+var _ = sqlite3.SQLITE_OK
+`)
+	writeFixture("internal/infra/db/ok.go", `package db
+
+import (
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/quasarank/quasarank/internal/infra/postgres"
+	"github.com/quasarank/quasarank/internal/infra/sqlite"
+	_ "modernc.org/sqlite"
+)
+
+var _ *pgxpool.Pool
+var _ *postgres.AuditRepository
+var _ *sqlite.DB
+`)
+
+	// Allowed: *_test.go files anywhere may import drivers and infra adapters.
+	writeFixture("internal/app/foo/bar_test.go", `package foo_test
+
+import (
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/quasarank/quasarank/internal/infra/postgres"
+	"github.com/quasarank/quasarank/internal/infra/sqlite"
+	_ "modernc.org/sqlite"
+)
+
+var _ *pgxpool.Pool
+var _ *postgres.AuditRepository
+var _ *sqlite.DB
+`)
+
+	got, err := archtest.CheckDBDriverIsolation(root)
+	if err != nil {
+		t.Fatalf("CheckDBDriverIsolation: unexpected error: %v", err)
+	}
+	want := []fileLineRule{
+		{"internal/app/foo/bar.go", 4, "db-driver-isolation"},
+		{"internal/app/foo/bar.go", 5, "db-driver-isolation"},
+		{"internal/app/foo/baz.go", 4, "db-driver-isolation"},
+		{"internal/transport/cli/x.go", 4, "db-driver-isolation"},
+		{"internal/transport/cli/x.go", 5, "db-driver-isolation"},
+	}
+	if g := project(got); !reflect.DeepEqual(g, want) {
+		t.Fatalf("CheckDBDriverIsolation violations = %+v, want %+v", g, want)
+	}
+	for _, v := range got {
+		if v.Msg == "" {
+			t.Errorf("violation %s:%d has empty Msg", v.File, v.Line)
+		}
 	}
 }

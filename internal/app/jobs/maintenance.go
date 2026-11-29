@@ -4,22 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-
-	"github.com/jackc/pgx/v5/pgxpool"
+	"time"
 
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 )
 
 // MaintenancePruneHandler implements the built-in daily maintenance_prune job.
 type MaintenancePruneHandler struct {
-	pool  *pgxpool.Pool
+	store Store
 	cache *filecache.Store
 }
 
 // NewMaintenancePruneHandler constructs the built-in maintenance_prune Handler.
-func NewMaintenancePruneHandler(pool *pgxpool.Pool, cache *filecache.Store) Handler {
+func NewMaintenancePruneHandler(store Store, cache *filecache.Store) Handler {
 	return &MaintenancePruneHandler{
-		pool:  pool,
+		store: store,
 		cache: cache,
 	}
 }
@@ -31,7 +30,7 @@ func (h *MaintenancePruneHandler) Type() string {
 
 // Execute prunes expired local filecache entries, >90-day UTC project_research_log rows,
 // and >24h-expired data_refresh_claims rows, persisting counts to result_summary_json.
-func (h *MaintenancePruneHandler) Execute(ctx context.Context, _ *Execution) (Outcome, error) {
+func (h *MaintenancePruneHandler) Execute(ctx context.Context, exec *Execution) (Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return Outcome{}, err
 	}
@@ -50,27 +49,19 @@ func (h *MaintenancePruneHandler) Execute(ctx context.Context, _ *Execution) (Ou
 		return Outcome{}, err
 	}
 
-	logTag, err := h.pool.Exec(ctx, `
-		DELETE FROM public.project_research_log
-		WHERE entry_date < ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 90)
-	`)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("maintenance_prune: prune project_research_log: %w", err)
+	now := time.Now().UTC()
+	if exec != nil && exec.nowFn != nil {
+		now = exec.nowFn().UTC()
 	}
-	summary.ResearchLogsPruned = int(logTag.RowsAffected())
+	researchCutoffDate := now.AddDate(0, 0, -90).Format("2006-01-02")
+	claimsCutoff := now.Add(-24 * time.Hour)
 
-	if err := ctx.Err(); err != nil {
+	researchPruned, claimsPruned, err := h.store.PruneExpiredRecords(ctx, researchCutoffDate, claimsCutoff)
+	if err != nil {
 		return Outcome{}, err
 	}
-
-	claimTag, err := h.pool.Exec(ctx, `
-		DELETE FROM public.data_refresh_claims
-		WHERE next_attempt_at < NOW() - INTERVAL '24 hours'
-	`)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("maintenance_prune: prune data_refresh_claims: %w", err)
-	}
-	summary.ClaimsPruned = int(claimTag.RowsAffected())
+	summary.ResearchLogsPruned = researchPruned
+	summary.ClaimsPruned = claimsPruned
 
 	summaryJSON, err := json.Marshal(summary)
 	if err != nil {

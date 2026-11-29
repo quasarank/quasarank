@@ -329,7 +329,7 @@ var hex64 = regexp.MustCompile(`^[0-9a-f]{64}\n$`)
 func TestMCPCLI_TokenLifecycle_RevealSetClearAndEnvLock(t *testing.T) {
 	isolateEnv(t)
 	// Point database_url to an unreachable endpoint to prove mcp token commands never touch PostgreSQL.
-	t.Setenv("LAB_DATABASE_URL", "postgres://127.0.0.1:1/unreachable_test?connect_timeout=1")
+	t.Setenv("QUASARANK_DATABASE_URL", "postgres://127.0.0.1:1/unreachable_test?connect_timeout=1")
 
 	envFile := filepath.Join(t.TempDir(), "quasarank", ".env")
 	const initialComments = "# Quasarank test dotenv\nQUASARANK_PORT=7820\n"
@@ -382,7 +382,7 @@ func TestMCPCLI_TokenLifecycle_RevealSetClearAndEnvLock(t *testing.T) {
 		if !exists {
 			return "", false
 		}
-		v, _, set := config.LookupDotEnv(vals, "LAB_MCP_BEARER_TOKEN")
+		v, set := config.LookupDotEnv(vals, "QUASARANK_MCP_BEARER_TOKEN")
 		return v, set && v != ""
 	}
 	resolvedToken := func(t *testing.T) string {
@@ -519,10 +519,10 @@ func TestMCPCLI_TokenLifecycle_RevealSetClearAndEnvLock(t *testing.T) {
 		t.Fatal("clear left the token in .env")
 	}
 
-	// LAB_MCP_BEARER_TOKEN locks every mutating subcommand.
+	// QUASARANK_MCP_BEARER_TOKEN locks every mutating subcommand.
 	envToken := strings.Repeat("e1", 32)
-	t.Setenv("LAB_MCP_BEARER_TOKEN", envToken)
-	const lockMsg = "LAB_MCP_BEARER_TOKEN is set in the environment and overrides stored tokens; unset it first"
+	t.Setenv("QUASARANK_MCP_BEARER_TOKEN", envToken)
+	const lockMsg = "QUASARANK_MCP_BEARER_TOKEN is set in the environment and overrides stored tokens; unset it first"
 	for _, args := range [][]string{
 		{"mcp", "token", "generate", "--reveal"},
 		{"mcp", "token", "set", "--stdin"},
@@ -551,6 +551,38 @@ func TestMCPCLI_TokenLifecycle_RevealSetClearAndEnvLock(t *testing.T) {
 	}
 	if strings.Contains(stdout+stderr, envToken) {
 		t.Fatal("status under env printed the token")
+	}
+
+	// Retired LAB_MCP_BEARER_TOKEN does NOT lock mcp token set/generate/clear or set status to env.
+	t.Setenv("QUASARANK_MCP_BEARER_TOKEN", "")
+	t.Setenv("LAB_MCP_BEARER_TOKEN", envToken)
+	stdout, stderr, err = run("", "mcp", "token", "status")
+	if err != nil {
+		t.Fatalf("status under retired LAB_MCP_BEARER_TOKEN: %v (stderr=%s)", err, stderr)
+	}
+	if stdout != "configured: false\nsource: default\n" {
+		t.Fatalf("status under retired LAB_MCP_BEARER_TOKEN = %q, want configured: false / source: default", stdout)
+	}
+	stdout, stderr, err = run(valid+"\n", "mcp", "token", "set", "--stdin")
+	if err != nil {
+		t.Fatalf("set --stdin under retired LAB_MCP_BEARER_TOKEN failed: %v (stderr=%s)", err, stderr)
+	}
+	if stdout != "configured: true\nsource: dotenv\n" {
+		t.Fatalf("set --stdin under retired LAB_MCP_BEARER_TOKEN stdout = %q", stdout)
+	}
+	stdout, stderr, err = run("", "mcp", "token", "generate", "--reveal")
+	if err != nil {
+		t.Fatalf("generate --reveal under retired LAB_MCP_BEARER_TOKEN failed: %v (stderr=%s)", err, stderr)
+	}
+	if !hex64.MatchString(stdout) {
+		t.Fatalf("generate --reveal under retired LAB_MCP_BEARER_TOKEN stdout = %q", stdout)
+	}
+	stdout, stderr, err = run("", "mcp", "token", "clear")
+	if err != nil {
+		t.Fatalf("clear under retired LAB_MCP_BEARER_TOKEN failed: %v (stderr=%s)", err, stderr)
+	}
+	if stdout != "configured: false\nsource: default\n" {
+		t.Fatalf("clear under retired LAB_MCP_BEARER_TOKEN stdout = %q", stdout)
 	}
 
 	// Creating a brand-new .env file from scratch with mcp token generate --reveal works without DB.
@@ -603,7 +635,7 @@ func TestMCPCLI_TokenEnvLock_QuasarankAliasNamesTheAlias(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("LoadDotEnvFile: exists=%v err=%v", exists, err)
 	}
-	if v, _, set := config.LookupDotEnv(vals, "LAB_MCP_BEARER_TOKEN"); set && v != "" {
+	if v, set := config.LookupDotEnv(vals, "QUASARANK_MCP_BEARER_TOKEN"); set && v != "" {
 		t.Fatal("env-locked subcommands wrote an MCP token into .env")
 	}
 }
@@ -720,7 +752,7 @@ func TestMCPCLI_TokenBrokenDotEnvInvalidEnvLockAndTestIsolation(t *testing.T) {
 			t.Fatalf("write host .env: %v", err)
 		}
 
-		// Without --env-file or QUASARANK_ENV_FILE/LAB_ENV_FILE, testing.Testing() skips host .env.
+		// Without --env-file or QUASARANK_ENV_FILE, testing.Testing() skips host .env.
 		stdout, stderr, err := runCLI(t, cli.Deps{}, "mcp", "token", "status")
 		if err != nil {
 			t.Fatalf("mcp token status (implicit during test) failed: %v (stderr=%s)", err, stderr)

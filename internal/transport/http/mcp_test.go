@@ -23,6 +23,7 @@ import (
 	projctx "github.com/quasarank/quasarank/internal/app/context"
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/config"
+	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/provider"
 	httpserver "github.com/quasarank/quasarank/internal/transport/http"
 	mcptransport "github.com/quasarank/quasarank/internal/transport/mcp"
@@ -307,14 +308,14 @@ func TestMCPHTTP_UnmountedWhenOptionsMCPNil(t *testing.T) {
 
 func TestMCPHTTP_AuthMatrix(t *testing.T) {
 	pool := openIter2TestPool(t)
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
+	projSvc := projects.NewService(postgres.NewProjectRepository(pool))
 
 	var token atomic.Value
 	token.Store("")
 	h, _ := newMCPHTTPHarness(t, mcpHTTPHarnessOptions{
 		token:    func() string { return token.Load().(string) },
 		projects: projSvc,
-		context:  projctx.NewService(pool, projSvc),
+		context:  projctx.NewService(postgres.NewContextStore(pool), projSvc),
 	})
 	sameOrigin := withHeader("Origin", h.base)
 	evilHost := withHost("evil.example.com")
@@ -405,14 +406,14 @@ func TestMCPHTTP_AuthMatrix(t *testing.T) {
 
 func TestMCPHTTP_TokenProviderRotationAndSessionInvalidation(t *testing.T) {
 	pool := openIter2TestPool(t)
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
+	projSvc := projects.NewService(postgres.NewProjectRepository(pool))
 
 	var currentToken atomic.Value
 	currentToken.Store("")
 	h, _ := newMCPHTTPHarness(t, mcpHTTPHarnessOptions{
 		token:    func() string { return currentToken.Load().(string) },
 		projects: projSvc,
-		context:  projctx.NewService(pool, projSvc),
+		context:  projctx.NewService(postgres.NewContextStore(pool), projSvc),
 	})
 
 	// Retired /api/v1/settings must return 404.

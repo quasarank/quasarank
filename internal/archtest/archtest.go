@@ -22,7 +22,7 @@ import (
 type Violation struct {
 	File string // slash-separated, relative to the scanned root
 	Line int
-	Rule string // "testmain" | "egress" | "make-test-env" | "env-alias"
+	Rule string // "testmain" | "egress" | "make-test-env" | "env-alias" | "db-driver-isolation"
 	Msg  string
 }
 
@@ -32,10 +32,11 @@ func (v Violation) String() string {
 }
 
 const (
-	ruleTestMain    = "testmain"
-	ruleEgress      = "egress"
-	ruleMakeTestEnv = "make-test-env"
-	ruleEnvAlias    = "env-alias"
+	ruleTestMain          = "testmain"
+	ruleEgress            = "egress"
+	ruleMakeTestEnv       = "make-test-env"
+	ruleEnvAlias          = "env-alias"
+	ruleDBDriverIsolation = "db-driver-isolation"
 )
 
 // skippedDirNames are directory names never descended into below the root.
@@ -329,15 +330,15 @@ func CheckEgressConstructors(root string, exemptDirs []string) ([]Violation, err
 
 var (
 	osEnvReadCalls     = map[string]bool{"Getenv": true, "LookupEnv": true}
-	aliasedEnvPrefixes = []string{"LAB_", "QUASARANK_"}
+	aliasedEnvPrefixes = []string{"QUASARANK_", "LAB_"}
 )
 
-const envAliasFix = "read it through config.LookupEnv(\"LAB_...\") so the QUASARANK_* alias takes precedence"
+const envAliasFix = "read QUASARANK_* variables through config.LookupEnv or config.LookupProcessEnv (LAB_* is retired)"
 
 // CheckEnvReadsUseAlias reports, in non-test files outside internal/testutil
 // and outside allowFiles (slash-separated paths relative to root), every
 // os.Getenv or os.LookupEnv call whose first argument is a string literal
-// starting with "LAB_" or "QUASARANK_". Import aliases are honored.
+// starting with "QUASARANK_" or retired "LAB_". Import aliases are honored.
 func CheckEnvReadsUseAlias(root string, allowFiles []string) ([]Violation, error) {
 	allowed := make(map[string]bool, len(allowFiles))
 	for _, f := range allowFiles {
@@ -380,7 +381,7 @@ func CheckEnvReadsUseAlias(root string, allowFiles []string) ([]Violation, error
 						File: f.rel,
 						Line: fset.Position(call.Pos()).Line,
 						Rule: ruleEnvAlias,
-						Msg:  fmt.Sprintf("os.%s(%q) bypasses the QUASARANK_* env alias; %s", sel, name, envAliasFix),
+						Msg:  fmt.Sprintf("os.%s(%q) bypasses config env lookup; %s", sel, name, envAliasFix),
 					})
 					break
 				}
@@ -408,7 +409,7 @@ func underAny(dir string, prefixes []string) bool {
 	return false
 }
 
-const makeTestEnvFix = "make test must not load .env files; DB test helpers read QUASARANK_TEST_DATABASE_URL (legacy LAB_TEST_DATABASE_URL) from .env.local themselves"
+const makeTestEnvFix = "make test must not load .env files; DB test helpers read QUASARANK_TEST_DATABASE_URL from .env.local themselves"
 
 // CheckMakeTestEnv reports env loading in the Makefile at makefilePath that
 // reaches the test target: (a) a top-level include, -include or sinclude line
@@ -503,4 +504,83 @@ func stripMakeComment(line string) string {
 		return line[:i]
 	}
 	return line
+}
+
+var (
+	dbDriverAllowedDirs = []string{
+		"internal/infra/postgres",
+		"internal/infra/sqlite",
+		"internal/infra/db",
+	}
+	dbDriverBannedPrefixes = []string{
+		"github.com/jackc/pgx",
+		"modernc.org/sqlite",
+	}
+	infraDBAdapterPrefixes = []string{
+		"github.com/quasarank/quasarank/internal/infra/postgres",
+		"github.com/quasarank/quasarank/internal/infra/sqlite",
+	}
+)
+
+// CheckDBDriverIsolation reports non-test Go files that violate database driver
+// or persistence adapter isolation:
+//   - importing github.com/jackc/pgx (or any subpackage) or modernc.org/sqlite
+//     (or any subpackage) outside internal/infra/postgres, internal/infra/sqlite,
+//     or internal/infra/db;
+//   - importing internal/infra/postgres or internal/infra/sqlite from any file
+//     under internal/app/.
+func CheckDBDriverIsolation(root string) ([]Violation, error) {
+	fset := token.NewFileSet()
+	var out []Violation
+	err := walkGoFiles(root, func(f goFile) error {
+		if f.isTest {
+			return nil
+		}
+		file, err := parseGoFile(fset, f)
+		if err != nil {
+			return err
+		}
+		inApp := underAny(f.relDir, []string{"internal/app"})
+		inDriverDir := underAny(f.relDir, dbDriverAllowedDirs)
+
+		for _, spec := range file.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				continue
+			}
+			line := fset.Position(spec.Pos()).Line
+			if !inDriverDir && matchesImportPrefix(imp, dbDriverBannedPrefixes) {
+				out = append(out, Violation{
+					File: f.rel,
+					Line: line,
+					Rule: ruleDBDriverIsolation,
+					Msg:  fmt.Sprintf("imports database driver %q outside internal/infra/{postgres,sqlite,db}; depend on domain/app repository interfaces instead", imp),
+				})
+				continue
+			}
+			if inApp && matchesImportPrefix(imp, infraDBAdapterPrefixes) {
+				out = append(out, Violation{
+					File: f.rel,
+					Line: line,
+					Rule: ruleDBDriverIsolation,
+					Msg:  fmt.Sprintf("imports persistence adapter %q inside internal/app; depend on domain/app interfaces and inject adapters at the composition root", imp),
+				})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sortViolations(out)
+	return out, nil
+}
+
+func matchesImportPrefix(imp string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if imp == p || strings.HasPrefix(imp, p+"/") {
+			return true
+		}
+	}
+	return false
 }

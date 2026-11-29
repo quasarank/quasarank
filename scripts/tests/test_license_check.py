@@ -34,6 +34,24 @@ def make_web(root: Path, lock_packages: dict, dev: dict) -> None:
     write(root / "web" / "package-lock.json", json.dumps({"packages": lock_packages}))
 
 
+SQLITE_PD_TEXT = (
+    "SQLite Is Public Domain\n\n"
+    "All of the code and documentation in SQLite has been dedicated to the public\n"
+    "domain by the authors. Anyone is free to copy, modify, publish, use,\n"
+    "compile, sell, or distribute the original SQLite code, either in source code\n"
+    "form or as a compiled binary, for any purpose, commercial or non-commercial,\n"
+    "and by any means.\n"
+)
+MPL2_FULL_EXCERPT = (
+    "Mozilla Public License, version 2.0\n\n"
+    "1.12. \"Secondary License\"\n"
+    "      means either the GNU General Public License, Version 2.0, the GNU Lesser\n"
+    "      General Public License, Version 2.1, the GNU Affero General Public\n"
+    "      License, Version 3.0, or any later versions of those licenses.\n"
+)
+MEMORY_LOGO_NOTICE = "https://commons.wikimedia.org/wiki/File:Memory_infra_logo.png\n"
+
+
 class ClassifyTest(unittest.TestCase):
     def test_known_families(self):
         cases = {
@@ -43,17 +61,46 @@ class ClassifyTest(unittest.TestCase):
             "Redistribution and use in source and binary forms ... conditions": "BSD-2-Clause",
             "Permission to use, copy, modify, and/or distribute this software for any purpose": "ISC",
             "Mozilla Public License Version 2.0": "MPL-2.0",
+            MPL2_FULL_EXCERPT: "MPL-2.0",
+            "The author disclaims copyright to this source code.": "Public-Domain",
+            SQLITE_PD_TEXT: "Public-Domain",
             "GNU GENERAL PUBLIC LICENSE": "GPL",
             "GNU LESSER GENERAL PUBLIC LICENSE": "LGPL",
             "GNU AFFERO GENERAL PUBLIC LICENSE": "AGPL",
             "Server Side Public License": "SSPL",
             "Business Source License": "BUSL",
             "All rights reserved.": "UNKNOWN",
+            MEMORY_LOGO_NOTICE: "UNKNOWN",
         }
         for text, want in cases.items():
             with self.subTest(want=want):
                 self.assertEqual(lc.classify(text), want)
         self.assertEqual(lc.classify("  apache   LICENSE\n\tversion 2.0 "), "Apache-2.0")
+
+    def test_copyleft_beats_permissive_and_mpl_secondary_clause(self):
+        self.assertEqual(
+            lc.classify(MPL2_FULL_EXCERPT + "\n" + GPL_TEXT),
+            "GPL",
+        )
+        self.assertEqual(
+            lc.classify(MPL2_FULL_EXCERPT + "\nGNU Affero General Public License Version 3"),
+            "AGPL",
+        )
+        self.assertEqual(
+            lc.classify(
+                "means either the GNU General Public License, Version 2.0, the GNU Lesser "
+                "General Public License, Version 2.1, the GNU Affero General Public "
+                "License, Version 3.0, or any later versions of those licenses."
+            ),
+            "AGPL",
+        )
+        self.assertEqual(
+            lc.classify("The author disclaims copyright to this source code.\n" + GPL_TEXT),
+            "GPL",
+        )
+        self.assertIn("Public-Domain", lc.GO_ALLOWED)
+        for bad in ("GPL", "LGPL", "AGPL", "SSPL", "BUSL", "UNKNOWN"):
+            self.assertNotIn(bad, lc.GO_ALLOWED)
 
 
 class SpdxTest(unittest.TestCase):
@@ -222,6 +269,44 @@ class FailClosedTest(unittest.TestCase):
                     self.assertEqual(len(lines), 2, lines)
                     self.assertIn("[license-go]", lines[0])
                     self.assertEqual(lines[1], "license-check: FAIL (1 violations)")
+
+    def test_modernc_sqlite_and_memory_notices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = clean_root(tmp)
+            write(root / "go.mod", (
+                "module example.com/f\n\nrequire (\n"
+                "\tmodernc.org/sqlite v1.63.0\n"
+                "\tmodernc.org/memory v1.12.1\n"
+                ")\n"
+            ))
+            write(cache / "modernc.org" / "sqlite@v1.63.0" / "LICENSE", BSD3_TEXT)
+            write(cache / "modernc.org" / "sqlite@v1.63.0" / "LICENSE-SQLITE", SQLITE_PD_TEXT)
+            write(cache / "modernc.org" / "sqlite@v1.63.0" / "LICENSE-3RD-PARTY.md", MPL2_FULL_EXCERPT)
+            write(cache / "modernc.org" / "memory@v1.12.1" / "LICENSE", BSD3_TEXT)
+            write(cache / "modernc.org" / "memory@v1.12.1" / "LICENSE-LOGO", MEMORY_LOGO_NOTICE)
+            _, violations = lc.check(root, cache)
+            self.assertEqual(violations, [])
+
+    def test_noncode_asset_notice_fails_closed_on_tamper_or_missing_code_license(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = clean_root(tmp)
+            write(root / "go.mod", "module example.com/f\n\nrequire modernc.org/memory v1.12.1\n")
+            write(cache / "modernc.org" / "memory@v1.12.1" / "LICENSE", BSD3_TEXT)
+            write(cache / "modernc.org" / "memory@v1.12.1" / "LICENSE-LOGO", "All rights reserved.\n")
+            self.assert_single((root, cache), "license-go", "LICENSE-LOGO is UNKNOWN")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = clean_root(tmp)
+            write(root / "go.mod", "module example.com/f\n\nrequire modernc.org/memory v1.12.1\n")
+            write(cache / "modernc.org" / "memory@v1.12.1" / "LICENSE-LOGO", MEMORY_LOGO_NOTICE)
+            self.assert_single((root, cache), "license-go", "has no license file")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = clean_root(tmp)
+            write(root / "go.mod", "module example.com/f\n\nrequire example.com/other v1.0.0\n")
+            write(cache / "example.com" / "other@v1.0.0" / "LICENSE", BSD3_TEXT)
+            write(cache / "example.com" / "other@v1.0.0" / "LICENSE-LOGO", MEMORY_LOGO_NOTICE)
+            self.assert_single((root, cache), "license-go", "LICENSE-LOGO is UNKNOWN")
 
 
 if __name__ == "__main__":
