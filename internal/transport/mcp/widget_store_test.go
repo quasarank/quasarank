@@ -18,7 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
+	"github.com/quasarank/quasarank/internal/infra/db"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/testutil"
@@ -44,8 +46,26 @@ func openMCPTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// openMCPSQLiteBundle creates a fresh temp SQLite database via db.Open and registers Close cleanup.
+func openMCPSQLiteBundle(t *testing.T) (*db.Bundle, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	path := testutil.NewTempSQLitePath(t)
+	cfg := config.DefaultConfig()
+	cfg.DataDir = filepath.Dir(path)
+	cfg.DBProvider = config.DBProviderSQLite
+	cfg.SQLitePath = path
+	bundle, err := db.Open(ctx, cfg, 0)
+	if err != nil {
+		t.Fatalf("db.Open sqlite: %v", err)
+	}
+	t.Cleanup(bundle.Close)
+	return bundle, path
+}
+
 // createMCPTestProject inserts a project through projects.Service and deletes
-// it on cleanup.
+// it on cleanup when pool is non-nil (PostgreSQL shared DB).
 func createMCPTestProject(t *testing.T, pool *pgxpool.Pool, svc *projects.Service, name string) projects.Project {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -54,11 +74,13 @@ func createMCPTestProject(t *testing.T, pool *pgxpool.Pool, svc *projects.Servic
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	t.Cleanup(func() {
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cleanCancel()
-		_, _ = pool.Exec(cleanCtx, `DELETE FROM public.projects WHERE id = $1`, p.ID)
-	})
+	if pool != nil {
+		t.Cleanup(func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cleanCancel()
+			_, _ = pool.Exec(cleanCtx, `DELETE FROM public.projects WHERE id = $1`, p.ID)
+		})
+	}
 	return p
 }
 
@@ -130,8 +152,25 @@ func TestWidgetStore_RememberDisplayAndFailOpen(t *testing.T) {
 		t.Fatalf("WidgetShowTools = %v", WidgetShowTools)
 	}
 
-	pool := openMCPTestPool(t)
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
+	for _, backend := range []string{config.DBProviderPostgres, config.DBProviderSQLite} {
+		t.Run(backend, func(t *testing.T) {
+			runWidgetStoreRememberDisplayTest(t, backend)
+		})
+	}
+}
+
+func runWidgetStoreRememberDisplayTest(t *testing.T, backend string) {
+	var (
+		pool    *pgxpool.Pool
+		projSvc *projects.Service
+	)
+	if backend == config.DBProviderSQLite {
+		bundle, _ := openMCPSQLiteBundle(t)
+		projSvc = projects.NewService(bundle.Projects)
+	} else {
+		pool = openMCPTestPool(t)
+		projSvc = projects.NewService(postgres.NewProjectRepository(pool))
+	}
 	projA := createMCPTestProject(t, pool, projSvc, "MCP Widget A")
 	projB := createMCPTestProject(t, pool, projSvc, "MCP Widget B")
 	pidA, pidB := projA.ID.String(), projB.ID.String()

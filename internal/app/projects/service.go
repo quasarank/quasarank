@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/quasarank/quasarank/internal/domain"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -82,7 +81,7 @@ func (s *Service) Create(ctx context.Context, in CreateProjectInput) (Project, e
 
 	var normDomain *string
 	if in.Domain != nil {
-		cleaned := postgres.SanitizeNUL(*in.Domain)
+		cleaned := domain.SanitizeNUL(*in.Domain)
 		d, domErr := NormalizeDomain(cleaned)
 		if domErr != nil {
 			return Project{}, domErr
@@ -137,7 +136,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, patch ProjectUpdate)
 	if patch.Domain.Set {
 		normPatch.Domain.Set = true
 		if patch.Domain.Value != nil {
-			cleaned := postgres.SanitizeNUL(*patch.Domain.Value)
+			cleaned := domain.SanitizeNUL(*patch.Domain.Value)
 			d, domErr := NormalizeDomain(cleaned)
 			if domErr != nil {
 				return Project{}, domErr
@@ -149,7 +148,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, patch ProjectUpdate)
 	if patch.AIResearchKeywords.Set {
 		normPatch.AIResearchKeywords.Set = true
 		if patch.AIResearchKeywords.Value != nil {
-			cleaned := postgres.SanitizeNUL(*patch.AIResearchKeywords.Value)
+			cleaned := domain.SanitizeNUL(*patch.AIResearchKeywords.Value)
 			normPatch.AIResearchKeywords.Value = &cleaned
 		}
 	}
@@ -174,7 +173,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, patch ProjectUpdate)
 
 // Archive soft-archives a project, rejecting attempts to archive the sole remaining active project.
 func (s *Service) Archive(ctx context.Context, id uuid.UUID) (Project, error) {
-	if g, ok := s.repo.(guardedLifecycleRepo); ok {
+	if g, ok := s.repo.(GuardedLifecycleRepository); ok {
 		return g.ArchiveGuarded(ctx, id)
 	}
 	if _, err := s.repo.GetByID(ctx, id, false); err != nil {
@@ -198,7 +197,7 @@ func (s *Service) Restore(ctx context.Context, id uuid.UUID) (Project, error) {
 // Delete permanently removes a project (and cascades child tables), rejecting deletion of
 // the sole remaining active project unless force is true.
 func (s *Service) Delete(ctx context.Context, id uuid.UUID, force bool) error {
-	if g, ok := s.repo.(guardedLifecycleRepo); ok {
+	if g, ok := s.repo.(GuardedLifecycleRepository); ok {
 		return g.DeleteGuarded(ctx, id, force)
 	}
 	existing, err := s.repo.GetByID(ctx, id, true)
@@ -218,7 +217,7 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID, force bool) error {
 }
 
 func normalizeProjectName(raw string) (string, error) {
-	clean := strings.TrimSpace(postgres.SanitizeNUL(raw))
+	clean := strings.TrimSpace(domain.SanitizeNUL(raw))
 	n := utf8.RuneCountInString(clean)
 	if n < 1 || n > maxProjectNameRunes {
 		return "", fmt.Errorf("%w: project name must be between 1 and %d characters", domain.ErrValidation, maxProjectNameRunes)
@@ -230,7 +229,7 @@ func normalizeBrandName(raw *string) (*string, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	clean := strings.TrimSpace(postgres.SanitizeNUL(*raw))
+	clean := strings.TrimSpace(domain.SanitizeNUL(*raw))
 	if clean == "" {
 		return nil, nil
 	}

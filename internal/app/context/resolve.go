@@ -13,7 +13,6 @@ import (
 
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/domain"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -63,7 +62,7 @@ func cleanValidationReason(err error) string {
 // the host via projects.NormalizeDomain, preserves path and query, and strips the trailing
 // slash on a bare root without query.
 func NormalizeKeyPageURL(raw string) (string, error) {
-	sanitized := postgres.SanitizeNUL(raw)
+	sanitized := domain.SanitizeNUL(raw)
 	if strings.ContainsAny(sanitized, "\r\n\t") {
 		return "", validationError(fmt.Sprintf("Not a valid page URL: %s", raw))
 	}
@@ -135,27 +134,30 @@ type CurrentState struct {
 	URLs       map[string]struct{}
 }
 
-type resolvedOpKind string
+// ResolvedOpKind identifies the normalized persistence operation produced by ResolveUpdates.
+type ResolvedOpKind string
 
 const (
-	opKindSetBrandName      resolvedOpKind = "setBrandName"
-	opKindUpsertSection     resolvedOpKind = "upsertSection"
-	opKindDeleteSection     resolvedOpKind = "deleteSection"
-	opKindUpsertCompetitors resolvedOpKind = "upsertCompetitors"
-	opKindDeleteCompetitors resolvedOpKind = "deleteCompetitors"
-	opKindUpsertKeyPages    resolvedOpKind = "upsertKeyPages"
-	opKindDeleteKeyPages    resolvedOpKind = "deleteKeyPages"
-	opKindAppendResearchLog resolvedOpKind = "appendResearchLog"
-	opKindDeleteResearchLog resolvedOpKind = "deleteResearchLog"
+	OpKindSetBrandName      ResolvedOpKind = "setBrandName"
+	OpKindUpsertSection     ResolvedOpKind = "upsertSection"
+	OpKindDeleteSection     ResolvedOpKind = "deleteSection"
+	OpKindUpsertCompetitors ResolvedOpKind = "upsertCompetitors"
+	OpKindDeleteCompetitors ResolvedOpKind = "deleteCompetitors"
+	OpKindUpsertKeyPages    ResolvedOpKind = "upsertKeyPages"
+	OpKindDeleteKeyPages    ResolvedOpKind = "deleteKeyPages"
+	OpKindAppendResearchLog ResolvedOpKind = "appendResearchLog"
+	OpKindDeleteResearchLog ResolvedOpKind = "deleteResearchLog"
 )
 
-type resolvedCompetitorRow struct {
+// ResolvedCompetitorRow is one validated, normalized competitor upsert entry.
+type ResolvedCompetitorRow struct {
 	Domain string
 	Name   *string
 	Notes  *string
 }
 
-type resolvedKeyPageRow struct {
+// ResolvedKeyPageRow is one validated, normalized key page upsert entry.
+type ResolvedKeyPageRow struct {
 	URL   string
 	Role  *string // nil preserves stored role on update and defaults to "other" on insert.
 	Topic *string
@@ -164,17 +166,17 @@ type resolvedKeyPageRow struct {
 
 // ResolvedOp is one validated, normalized write operation ready to execute inside a transaction.
 type ResolvedOp struct {
-	kind        resolvedOpKind
-	brandName   *string
-	key         string
-	title       *string
-	content     string
-	competitors []resolvedCompetitorRow
-	domains     []string
-	keyPages    []resolvedKeyPageRow
-	urls        []string
-	summary     string
-	ids         []uuid.UUID
+	Kind        ResolvedOpKind
+	BrandName   *string
+	Key         string
+	Title       *string
+	Content     string
+	Competitors []ResolvedCompetitorRow
+	Domains     []string
+	KeyPages    []ResolvedKeyPageRow
+	URLs        []string
+	Summary     string
+	IDs         []uuid.UUID
 }
 
 // ResolveUpdates validates and normalizes an atomic batch of PatchOps against evolving project state.
@@ -219,7 +221,7 @@ func resolveOne(
 		if op.BrandName == nil {
 			return ResolvedOp{}, fmt.Errorf("brand_name is required")
 		}
-		clean := strings.TrimSpace(postgres.SanitizeNUL(*op.BrandName))
+		clean := strings.TrimSpace(domain.SanitizeNUL(*op.BrandName))
 		if utf8.RuneCountInString(clean) > maxBrandNameRunes {
 			return ResolvedOp{}, fmt.Errorf("brand_name must not exceed %d characters", maxBrandNameRunes)
 		}
@@ -227,7 +229,7 @@ func resolveOne(
 		if clean != "" {
 			bn = &clean
 		}
-		return ResolvedOp{kind: opKindSetBrandName, brandName: bn}, nil
+		return ResolvedOp{Kind: OpKindSetBrandName, BrandName: bn}, nil
 
 	case OpSetSection:
 		if op.Section == nil {
@@ -236,22 +238,22 @@ func resolveOne(
 		if op.Content == nil {
 			return ResolvedOp{}, fmt.Errorf("content is required")
 		}
-		secKey := strings.TrimSpace(postgres.SanitizeNUL(*op.Section))
+		secKey := strings.TrimSpace(domain.SanitizeNUL(*op.Section))
 		if !isCanonicalSectionKey(secKey) {
 			return ResolvedOp{}, fmt.Errorf("unsupported section key %q", *op.Section)
 		}
-		content := strings.TrimSpace(postgres.SanitizeNUL(*op.Content))
+		content := strings.TrimSpace(domain.SanitizeNUL(*op.Content))
 		if err := assertProseFits(content); err != nil {
 			return ResolvedOp{}, err
 		}
 		if content == "" {
-			return ResolvedOp{kind: opKindDeleteSection, key: secKey}, nil
+			return ResolvedOp{Kind: OpKindDeleteSection, Key: secKey}, nil
 		}
 		return ResolvedOp{
-			kind:    opKindUpsertSection,
-			key:     secKey,
-			title:   nil,
-			content: content,
+			Kind:    OpKindUpsertSection,
+			Key:     secKey,
+			Title:   nil,
+			Content: content,
 		}, nil
 
 	case OpSetCustomSection:
@@ -267,31 +269,31 @@ func resolveOne(
 		}
 		var titlePtr *string
 		if op.Title != nil {
-			t := strings.TrimSpace(postgres.SanitizeNUL(*op.Title))
+			t := strings.TrimSpace(domain.SanitizeNUL(*op.Title))
 			n := utf8.RuneCountInString(t)
 			if n < 1 || n > maxTitleRunes {
 				return ResolvedOp{}, fmt.Errorf("title must be between 1 and %d characters", maxTitleRunes)
 			}
 			titlePtr = &t
 		}
-		content := strings.TrimSpace(postgres.SanitizeNUL(*op.Content))
+		content := strings.TrimSpace(domain.SanitizeNUL(*op.Content))
 		if err := assertProseFits(content); err != nil {
 			return ResolvedOp{}, err
 		}
 		key := CustomSectionKeyPrefix + slug
 		if content == "" {
 			delete(customKeys, key)
-			return ResolvedOp{kind: opKindDeleteSection, key: key}, nil
+			return ResolvedOp{Kind: OpKindDeleteSection, Key: key}, nil
 		}
 		if _, exists := customKeys[key]; !exists && len(customKeys) >= MaxCustomSections {
 			return ResolvedOp{}, fmt.Errorf("A project can hold %d custom sections. Delete one first.", MaxCustomSections)
 		}
 		customKeys[key] = struct{}{}
 		return ResolvedOp{
-			kind:    opKindUpsertSection,
-			key:     key,
-			title:   titlePtr,
-			content: content,
+			Kind:    OpKindUpsertSection,
+			Key:     key,
+			Title:   titlePtr,
+			Content: content,
 		}, nil
 
 	case OpDeleteCustomSection:
@@ -304,15 +306,15 @@ func resolveOne(
 		}
 		key := CustomSectionKeyPrefix + slug
 		delete(customKeys, key)
-		return ResolvedOp{kind: opKindDeleteSection, key: key}, nil
+		return ResolvedOp{Kind: OpKindDeleteSection, Key: key}, nil
 
 	case OpAddCompetitors:
 		if len(op.Competitors) < 1 || len(op.Competitors) > maxBatchItemsPerOp {
 			return ResolvedOp{}, fmt.Errorf("competitors must contain between 1 and %d entries", maxBatchItemsPerOp)
 		}
-		rawRows := make([]resolvedCompetitorRow, 0, len(op.Competitors))
+		rawRows := make([]ResolvedCompetitorRow, 0, len(op.Competitors))
 		for _, c := range op.Competitors {
-			rawDom := strings.TrimSpace(postgres.SanitizeNUL(c.Domain))
+			rawDom := strings.TrimSpace(domain.SanitizeNUL(c.Domain))
 			if rawDom == "" || utf8.RuneCountInString(rawDom) > 255 {
 				return ResolvedOp{}, fmt.Errorf("competitor domain must be between 1 and 255 characters")
 			}
@@ -328,13 +330,13 @@ func resolveOne(
 			if err != nil {
 				return ResolvedOp{}, err
 			}
-			rawRows = append(rawRows, resolvedCompetitorRow{
+			rawRows = append(rawRows, ResolvedCompetitorRow{
 				Domain: normDom,
 				Name:   namePtr,
 				Notes:  notesPtr,
 			})
 		}
-		rows := dedupeLastWins(rawRows, func(r resolvedCompetitorRow) string { return r.Domain })
+		rows := dedupeLastWins(rawRows, func(r ResolvedCompetitorRow) string { return r.Domain })
 		additions := 0
 		for _, r := range rows {
 			if _, exists := domains[r.Domain]; !exists {
@@ -347,7 +349,7 @@ func resolveOne(
 		for _, r := range rows {
 			domains[r.Domain] = struct{}{}
 		}
-		return ResolvedOp{kind: opKindUpsertCompetitors, competitors: rows}, nil
+		return ResolvedOp{Kind: OpKindUpsertCompetitors, Competitors: rows}, nil
 
 	case OpRemoveCompetitors:
 		if len(op.Domains) < 1 || len(op.Domains) > maxBatchItemsPerOp {
@@ -355,7 +357,7 @@ func resolveOne(
 		}
 		removed := make([]string, 0, len(op.Domains))
 		for _, rawDom := range op.Domains {
-			clean := strings.TrimSpace(postgres.SanitizeNUL(rawDom))
+			clean := strings.TrimSpace(domain.SanitizeNUL(rawDom))
 			normDom, err := projects.NormalizeDomain(clean)
 			if err != nil {
 				return ResolvedOp{}, err
@@ -366,13 +368,13 @@ func resolveOne(
 		for _, d := range removed {
 			delete(domains, d)
 		}
-		return ResolvedOp{kind: opKindDeleteCompetitors, domains: removed}, nil
+		return ResolvedOp{Kind: OpKindDeleteCompetitors, Domains: removed}, nil
 
 	case OpAddKeyPages:
 		if len(op.Pages) < 1 || len(op.Pages) > maxBatchItemsPerOp {
 			return ResolvedOp{}, fmt.Errorf("pages must contain between 1 and %d entries", maxBatchItemsPerOp)
 		}
-		rawRows := make([]resolvedKeyPageRow, 0, len(op.Pages))
+		rawRows := make([]ResolvedKeyPageRow, 0, len(op.Pages))
 		for _, p := range op.Pages {
 			normURL, err := NormalizeKeyPageURL(p.URL)
 			if err != nil {
@@ -380,7 +382,7 @@ func resolveOne(
 			}
 			var rolePtr *string
 			if p.Role != nil {
-				r := strings.TrimSpace(postgres.SanitizeNUL(*p.Role))
+				r := strings.TrimSpace(domain.SanitizeNUL(*p.Role))
 				if !isValidKeyPageRole(r) {
 					return ResolvedOp{}, fmt.Errorf("unsupported key page role %q", *p.Role)
 				}
@@ -394,14 +396,14 @@ func resolveOne(
 			if err != nil {
 				return ResolvedOp{}, err
 			}
-			rawRows = append(rawRows, resolvedKeyPageRow{
+			rawRows = append(rawRows, ResolvedKeyPageRow{
 				URL:   normURL,
 				Role:  rolePtr,
 				Topic: topicPtr,
 				Notes: notesPtr,
 			})
 		}
-		rows := dedupeLastWins(rawRows, func(r resolvedKeyPageRow) string { return r.URL })
+		rows := dedupeLastWins(rawRows, func(r ResolvedKeyPageRow) string { return r.URL })
 		additions := 0
 		for _, r := range rows {
 			if _, exists := urls[r.URL]; !exists {
@@ -414,7 +416,7 @@ func resolveOne(
 		for _, r := range rows {
 			urls[r.URL] = struct{}{}
 		}
-		return ResolvedOp{kind: opKindUpsertKeyPages, keyPages: rows}, nil
+		return ResolvedOp{Kind: OpKindUpsertKeyPages, KeyPages: rows}, nil
 
 	case OpRemoveKeyPages:
 		if len(op.URLs) < 1 || len(op.URLs) > maxBatchItemsPerOp {
@@ -432,18 +434,18 @@ func resolveOne(
 		for _, u := range removed {
 			delete(urls, u)
 		}
-		return ResolvedOp{kind: opKindDeleteKeyPages, urls: removed}, nil
+		return ResolvedOp{Kind: OpKindDeleteKeyPages, URLs: removed}, nil
 
 	case OpAppendResearchLog:
 		if op.Summary == nil {
 			return ResolvedOp{}, fmt.Errorf("summary is required")
 		}
-		summary := strings.TrimSpace(postgres.SanitizeNUL(*op.Summary))
+		summary := strings.TrimSpace(domain.SanitizeNUL(*op.Summary))
 		n := utf8.RuneCountInString(summary)
 		if n < 1 || n > maxResearchLogRunes {
 			return ResolvedOp{}, fmt.Errorf("summary must be between 1 and %d characters", maxResearchLogRunes)
 		}
-		return ResolvedOp{kind: opKindAppendResearchLog, summary: summary}, nil
+		return ResolvedOp{Kind: OpKindAppendResearchLog, Summary: summary}, nil
 
 	case OpRemoveResearchLog:
 		if len(op.IDs) < 1 || len(op.IDs) > maxBatchItemsPerOp {
@@ -461,7 +463,7 @@ func resolveOne(
 			seen[id] = struct{}{}
 			ids = append(ids, id)
 		}
-		return ResolvedOp{kind: opKindDeleteResearchLog, ids: ids}, nil
+		return ResolvedOp{Kind: OpKindDeleteResearchLog, IDs: ids}, nil
 
 	default:
 		return ResolvedOp{}, fmt.Errorf("unsupported patch op %q", op.Op)
@@ -534,7 +536,7 @@ func assertProseFits(content string) error {
 }
 
 func validateCustomSlug(raw string) (string, error) {
-	slug := strings.TrimSpace(postgres.SanitizeNUL(raw))
+	slug := strings.TrimSpace(domain.SanitizeNUL(raw))
 	if len(slug) == 0 || len(slug) > maxCustomSlugChars || !customSlugPattern.MatchString(slug) {
 		return "", fmt.Errorf("Use a lowercase slug like 'launch-plan' (max %d characters)", maxCustomSlugChars)
 	}
@@ -545,7 +547,7 @@ func normalizeOptionalText(raw *string, maxRunes int, fieldName string) (*string
 	if raw == nil {
 		return nil, nil
 	}
-	clean := strings.TrimSpace(postgres.SanitizeNUL(*raw))
+	clean := strings.TrimSpace(domain.SanitizeNUL(*raw))
 	if clean == "" {
 		return nil, nil
 	}

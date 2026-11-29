@@ -48,19 +48,16 @@ var scrubbedVendorTestEnvKeys = []string{
 	"lab_openrouter_api_key",
 	"Quasarank_Api_Key",
 	"QUASARANK_TEST_DATABASE_URL_OLD",
+	"LAB_TEST_DATABASE_URL",
 	"LAB_TEST_DATABASE_URL_OLD",
 }
 
-const (
-	preservedTestDSN      = "postgres://u:p@127.0.0.1:5432/keep_me_test"
-	preservedCanonicalDSN = "postgres://u:p@127.0.0.1:5432/keep_canonical_test"
-)
+const preservedCanonicalDSN = "postgres://u:p@127.0.0.1:5432/keep_canonical_test"
 
 func TestMain(m *testing.M) {
 	for _, k := range scrubbedVendorTestEnvKeys {
 		_ = os.Setenv(k, "must-be-scrubbed")
 	}
-	_ = os.Setenv("LAB_TEST_DATABASE_URL", preservedTestDSN)
 	_ = os.Setenv("QUASARANK_TEST_DATABASE_URL", preservedCanonicalDSN)
 	os.Exit(testutil.RunMain(m))
 }
@@ -91,9 +88,9 @@ func TestRunMain_ScrubsPaidVendorEnvVars(t *testing.T) {
 	}
 }
 
-func TestRunMain_PreservesOnlyTheTestDatabaseURLs(t *testing.T) {
-	if got := os.Getenv("LAB_TEST_DATABASE_URL"); got != preservedTestDSN {
-		t.Fatalf("LAB_TEST_DATABASE_URL = %q, want %q preserved", got, preservedTestDSN)
+func TestRunMain_PreservesOnlyQuasarankTestDatabaseURL(t *testing.T) {
+	if got := os.Getenv("LAB_TEST_DATABASE_URL"); got != "" {
+		t.Fatalf("LAB_TEST_DATABASE_URL = %q, want empty (scrubbed)", got)
 	}
 	if got := os.Getenv("QUASARANK_TEST_DATABASE_URL"); got != preservedCanonicalDSN {
 		t.Fatalf("QUASARANK_TEST_DATABASE_URL = %q, want %q preserved", got, preservedCanonicalDSN)

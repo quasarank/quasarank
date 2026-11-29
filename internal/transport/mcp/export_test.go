@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/quasarank/quasarank/internal/infra/db"
 	"github.com/quasarank/quasarank/internal/testutil"
 )
 
@@ -13,4 +14,11 @@ func OpenMCPTestDBForTest(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	pool := openMCPTestPool(t)
 	return pool, testutil.LoadTestDatabaseURL(t)
+}
+
+// OpenMCPSQLiteBundleForTest exposes a fresh temp SQLite db.Bundle and its file path to the
+// external transport parity test.
+func OpenMCPSQLiteBundleForTest(t *testing.T) (*db.Bundle, string) {
+	t.Helper()
+	return openMCPSQLiteBundle(t)
 }

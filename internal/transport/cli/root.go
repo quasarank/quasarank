@@ -17,7 +17,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
 	"github.com/quasarank/quasarank/internal/app/audit"
@@ -26,9 +25,9 @@ import (
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
+	"github.com/quasarank/quasarank/internal/infra/db"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/provider"
 )
 
@@ -88,6 +87,8 @@ type globalFlags struct {
 	dataDir     string
 	cacheDir    string
 	envFile     string
+	dbProvider  string
+	sqlitePath  string
 	databaseURL string
 	format      string
 }
@@ -172,7 +173,9 @@ func NewRootCmd(deps Deps) *cobra.Command {
 	pf.StringVar(&gf.dataDir, "data-dir", "", "Directory for local runtime data files")
 	pf.StringVar(&gf.cacheDir, "cache-dir", "", "Directory for local file cache")
 	pf.StringVar(&gf.envFile, "env-file", "", "Path to .env configuration file")
-	pf.StringVar(&gf.databaseURL, "database-url", "", "PostgreSQL connection URL")
+	pf.StringVar(&gf.dbProvider, "db-provider", "", "Database backend: sqlite (default) or postgres")
+	pf.StringVar(&gf.sqlitePath, "sqlite-path", "", "Path to local SQLite database file (defaults to <data-dir>/quasarank.db)")
+	pf.StringVar(&gf.databaseURL, "database-url", "", "PostgreSQL connection URL (selects postgres when --db-provider is unset)")
 	pf.StringVar(&gf.format, "format", config.DefaultFormat, "Output format: text or json")
 
 	rootCmd.AddCommand(
@@ -195,7 +198,7 @@ func NewRootCmd(deps Deps) *cobra.Command {
 
 type dbServices struct {
 	cfg        config.Config
-	pool       *pgxpool.Pool
+	db         *db.Bundle
 	cache      *filecache.Store
 	projects   *projects.Service
 	jobsRepo   *jobs.Repository
@@ -205,8 +208,8 @@ type dbServices struct {
 }
 
 func (s *dbServices) Close() {
-	if s != nil && s.pool != nil {
-		s.pool.Close()
+	if s != nil && s.db != nil && s.db.Close != nil {
+		s.db.Close()
 	}
 }
 
@@ -256,9 +259,6 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(cfg.DatabaseURL) == "" {
-		return nil, fmt.Errorf("%w: database_url is required (pass --database-url, set QUASARANK_DATABASE_URL, or configure %s)", domain.ErrValidation, cfg.EnvFile)
-	}
 
 	masterKey, err := config.ResolveMasterKey(cfg)
 	if err != nil {
@@ -268,33 +268,31 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := postgres.MigrateUp(ctx, cfg.DatabaseURL); err != nil {
-		return nil, fmt.Errorf("migrate database: %w", err)
-	}
 	cfg.DBMaxConns = cappedMaxConns(cfg.DBMaxConns, opts.maxConnsCap)
-	pool, err := postgres.OpenPool(ctx, cfg.DatabaseURL, cfg.DBMaxConns)
+	bundle, err := db.Open(ctx, cfg, opts.maxConnsCap)
 	if err != nil {
-		return nil, fmt.Errorf("open database pool: %w", err)
+		return nil, err
 	}
 
 	cache := filecache.New(cfg.CacheDir)
-	projectsSvc := projects.NewService(projects.NewPostgresRepository(pool))
-	jobsRepo := jobs.NewRepository(pool)
-	jobsEngine := jobs.NewEngine(pool, broker, jobs.EngineConfig{})
-	if err := jobsEngine.Register(jobs.NewMaintenancePruneHandler(pool, cache)); err != nil {
-		pool.Close()
+	projectsSvc := projects.NewService(bundle.Projects)
+	jobsStore := bundle.Jobs
+	jobsRepo := jobs.NewRepository(jobsStore)
+	jobsEngine := jobs.NewEngine(jobsStore, broker, jobs.EngineConfig{})
+	if err := jobsEngine.Register(jobs.NewMaintenancePruneHandler(jobsStore, cache)); err != nil {
+		bundle.Close()
 		return nil, fmt.Errorf("register maintenance_prune handler: %w", err)
 	}
 
 	reg, err := newProviderRegistry(cfg, deps.AuditNetGuard)
 	if err != nil {
-		pool.Close()
+		bundle.Close()
 		return nil, fmt.Errorf("init provider registry: %w", err)
 	}
 
 	auditNG, allowLoopback := buildOutboundNetGuard(cfg, deps.AuditNetGuard)
 	lookup := outboundLookupHostIPs(cfg, deps.AuditNetGuard)
-	auditRepo := postgres.NewAuditRepository(pool)
+	auditRepo := bundle.Audits
 	rt := newAuditRuntime(auditRuntimeOptions{
 		repo:          auditRepo,
 		projects:      projectsSvc,
@@ -325,14 +323,14 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		Logger:            logger,
 	})
 	if err := jobsEngine.Register(audit.NewSiteAuditJob(auditSvc)); err != nil {
-		pool.Close()
+		bundle.Close()
 		return nil, fmt.Errorf("register site_audit handler: %w", err)
 	}
-	ctxSvc := projctx.NewService(pool, projectsSvc)
+	ctxSvc := projctx.NewService(bundle.Context, projectsSvc)
 
 	return &dbServices{
 		cfg:        cfg,
-		pool:       pool,
+		db:         bundle,
 		cache:      cache,
 		projects:   projectsSvc,
 		jobsRepo:   jobsRepo,
@@ -598,10 +596,10 @@ func resolveConfigPaths(cmd *cobra.Command, gf *globalFlags) (configPaths, strin
 		}
 		dataDir = expandCLIHome(trimmed)
 		dataDirExplicit = true
-	} else if v, name, set := config.LookupProcessEnv("LAB_DATA_DIR"); set && v != "" {
+	} else if v, set := config.LookupProcessEnv("QUASARANK_DATA_DIR"); set && v != "" {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
-			return configPaths{}, "", fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return configPaths{}, "", fmt.Errorf("%w: QUASARANK_DATA_DIR must not be blank", domain.ErrValidation)
 		}
 		dataDir = expandCLIHome(trimmed)
 		dataDirExplicit = true
@@ -616,10 +614,10 @@ func resolveConfigPaths(cmd *cobra.Command, gf *globalFlags) (configPaths, strin
 		}
 		cacheDir = expandCLIHome(trimmed)
 		cacheDirExplicit = true
-	} else if v, name, set := config.LookupProcessEnv("LAB_CACHE_DIR"); set && v != "" {
+	} else if v, set := config.LookupProcessEnv("QUASARANK_CACHE_DIR"); set && v != "" {
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
-			return configPaths{}, "", fmt.Errorf("%w: %s must not be blank", domain.ErrValidation, name)
+			return configPaths{}, "", fmt.Errorf("%w: QUASARANK_CACHE_DIR must not be blank", domain.ErrValidation)
 		}
 		cacheDir = expandCLIHome(trimmed)
 		cacheDirExplicit = true
@@ -640,7 +638,7 @@ func resolveConfigPaths(cmd *cobra.Command, gf *globalFlags) (configPaths, strin
 	}
 
 	if !dataDirExplicit {
-		if v, _, set := config.LookupDotEnv(dotEnv, "LAB_DATA_DIR"); set && v != "" {
+		if v, set := config.LookupDotEnv(dotEnv, "QUASARANK_DATA_DIR"); set && v != "" {
 			if trimmed := strings.TrimSpace(v); trimmed != "" {
 				dataDir = expandCLIHome(trimmed)
 				dataDirExplicit = true
@@ -652,7 +650,7 @@ func resolveConfigPaths(cmd *cobra.Command, gf *globalFlags) (configPaths, strin
 	}
 
 	if !cacheDirExplicit {
-		if v, _, set := config.LookupDotEnv(dotEnv, "LAB_CACHE_DIR"); set && v != "" {
+		if v, set := config.LookupDotEnv(dotEnv, "QUASARANK_CACHE_DIR"); set && v != "" {
 			if trimmed := strings.TrimSpace(v); trimmed != "" {
 				cacheDir = expandCLIHome(trimmed)
 				cacheDirExplicit = true
@@ -687,7 +685,7 @@ func resolveExplicitCLIFormat(cmd *cobra.Command, gf *globalFlags) (string, bool
 		}
 		return f, true, nil
 	}
-	if v, _ := config.LookupEnv("LAB_FORMAT"); v != "" {
+	if v := config.LookupEnv("QUASARANK_FORMAT"); v != "" {
 		f, err := normalizeFormat(v)
 		if err != nil {
 			return "", false, err
@@ -698,7 +696,7 @@ func resolveExplicitCLIFormat(cmd *cobra.Command, gf *globalFlags) (string, bool
 }
 
 func formatFromDotEnv(dotEnv map[string]string) string {
-	if v, _, set := config.LookupDotEnv(dotEnv, "LAB_FORMAT"); set && v != "" {
+	if v, set := config.LookupDotEnv(dotEnv, "QUASARANK_FORMAT"); set && v != "" {
 		if f, err := normalizeFormat(v); err == nil {
 			return f
 		}
@@ -793,6 +791,14 @@ func buildFlagOverrides(cmd *cobra.Command, gf *globalFlags) config.FlagOverride
 		v := gf.envFile
 		overrides.EnvFile = &v
 	}
+	if cmd.Flags().Changed("db-provider") {
+		v := gf.dbProvider
+		overrides.DBProvider = &v
+	}
+	if cmd.Flags().Changed("sqlite-path") {
+		v := gf.sqlitePath
+		overrides.SQLitePath = &v
+	}
 	if cmd.Flags().Changed("database-url") {
 		v := gf.databaseURL
 		overrides.DatabaseURL = &v
@@ -840,6 +846,14 @@ func writeConfigTextSummary(w io.Writer, summary map[string]any, slots map[strin
 	}
 	if _, err := fmt.Fprintf(w, "cache_dir: %v\n", summary["cache_dir"]); err != nil {
 		return err
+	}
+	if _, err := fmt.Fprintf(w, "db_provider: %v\n", summary["db_provider"]); err != nil {
+		return err
+	}
+	if summary["db_provider"] == config.DBProviderSQLite {
+		if _, err := fmt.Fprintf(w, "sqlite_path: %v\n", summary["sqlite_path"]); err != nil {
+			return err
+		}
 	}
 	if _, err := fmt.Fprintf(w, "database_url: %v\n", summary["database_url"]); err != nil {
 		return err

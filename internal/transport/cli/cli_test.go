@@ -42,14 +42,17 @@ func isolateEnv(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "xdg-data"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
-	t.Setenv("LAB_DATA_DIR", dataDir)
+	t.Setenv("QUASARANK_DATA_DIR", dataDir)
 	for _, k := range []string{
-		"QUASARANK_DATA_DIR",
+		"LAB_DATA_DIR",
 		"QUASARANK_CACHE_DIR",
 		"LAB_CACHE_DIR",
 		"QUASARANK_ENV_FILE",
 		"LAB_ENV_FILE",
-		"LAB_CONFIG",
+		"QUASARANK_DB_PROVIDER",
+		"LAB_DB_PROVIDER",
+		"QUASARANK_SQLITE_PATH",
+		"LAB_SQLITE_PATH",
 		"QUASARANK_DATABASE_URL",
 		"LAB_DATABASE_URL",
 		"QUASARANK_MASTER_KEY",
@@ -64,6 +67,8 @@ func isolateEnv(t *testing.T) string {
 		"LAB_BOOTSTRAP_TOKEN",
 		"QUASARANK_MCP_BEARER_TOKEN",
 		"LAB_MCP_BEARER_TOKEN",
+		"QUASARANK_OUTBOUND_EGRESS_MODE",
+		"LAB_OUTBOUND_EGRESS_MODE",
 		"QUASARANK_WEB_BOT_AUTH_JWK",
 		"LAB_WEB_BOT_AUTH_JWK",
 		"QUASARANK_WEB_BOT_AUTH_ORIGIN",
@@ -199,6 +204,9 @@ func TestCLI_VersionAndConfigCheckRedactsSecrets(t *testing.T) {
 		if !strings.Contains(textOut.String(), "env_file: "+envPath) || !strings.Contains(textOut.String(), "cache_dir:") {
 			t.Fatalf("expected env_file and cache_dir in text output, got:\n%s", textOut.String())
 		}
+		if !strings.Contains(textOut.String(), "db_provider: postgres\n") || strings.Contains(textOut.String(), "sqlite_path:") {
+			t.Fatalf("expected db_provider: postgres and omitted sqlite_path in postgres text output, got:\n%s", textOut.String())
+		}
 		if strings.Contains(textOut.String(), "config_path:") {
 			t.Fatalf("text output must not print removed config_path:\n%s", textOut.String())
 		}
@@ -237,9 +245,9 @@ func TestCLI_VersionAndConfigCheckRedactsSecrets(t *testing.T) {
 		}
 	})
 
-	t.Run("config check rejects invalid LAB_FORMAT", func(t *testing.T) {
+	t.Run("config check rejects invalid QUASARANK_FORMAT", func(t *testing.T) {
 		isolateEnv(t)
-		t.Setenv("LAB_FORMAT", "bogus")
+		t.Setenv("QUASARANK_FORMAT", "bogus")
 
 		var out, errOut bytes.Buffer
 		cmd := cli.NewRootCmd(cli.Deps{
@@ -251,16 +259,16 @@ func TestCLI_VersionAndConfigCheckRedactsSecrets(t *testing.T) {
 
 		err := cmd.Execute()
 		if err == nil {
-			t.Fatalf("expected error for LAB_FORMAT=bogus, got nil (stdout=%s)", out.String())
+			t.Fatalf("expected error for QUASARANK_FORMAT=bogus, got nil (stdout=%s)", out.String())
 		}
 		if !strings.Contains(strings.ToLower(err.Error()), "format") {
 			t.Fatalf("expected format validation error, got: %v", err)
 		}
 	})
 
-	t.Run("config check normalizes LAB_FORMAT case-insensitively", func(t *testing.T) {
+	t.Run("config check normalizes QUASARANK_FORMAT case-insensitively", func(t *testing.T) {
 		isolateEnv(t)
-		t.Setenv("LAB_FORMAT", "JSON")
+		t.Setenv("QUASARANK_FORMAT", "JSON")
 
 		var out, errOut bytes.Buffer
 		cmd := cli.NewRootCmd(cli.Deps{
@@ -271,11 +279,11 @@ func TestCLI_VersionAndConfigCheckRedactsSecrets(t *testing.T) {
 		cmd.SetArgs([]string{"config", "check"})
 
 		if err := cmd.Execute(); err != nil {
-			t.Fatalf("config check with LAB_FORMAT=JSON failed: %v", err)
+			t.Fatalf("config check with QUASARANK_FORMAT=JSON failed: %v", err)
 		}
 		var parsed map[string]any
 		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
-			t.Fatalf("expected valid JSON output when LAB_FORMAT=JSON, got error %v (raw=%q)", err, out.String())
+			t.Fatalf("expected valid JSON output when QUASARANK_FORMAT=JSON, got error %v (raw=%q)", err, out.String())
 		}
 		if parsed["format"] != "json" {
 			t.Fatalf("expected normalized format %q, got %v", "json", parsed["format"])
@@ -293,7 +301,7 @@ func TestCLI_ConfigPath(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", xdgCfg)
 		t.Setenv("XDG_DATA_HOME", xdgData)
 		t.Setenv("XDG_CACHE_HOME", xdgCache)
-		t.Setenv("LAB_DATA_DIR", "")
+		t.Setenv("QUASARANK_DATA_DIR", "")
 
 		wantCfgDir := filepath.Join(xdgCfg, "quasarank")
 		wantEnvFile := filepath.Join(wantCfgDir, ".env")
@@ -373,7 +381,7 @@ func TestCLI_ConfigPath(t *testing.T) {
 
 	t.Run("succeeds when --env-file has syntax error or unrelated invalid port", func(t *testing.T) {
 		isolateEnv(t)
-		t.Setenv("LAB_DATA_DIR", "")
+		t.Setenv("QUASARANK_DATA_DIR", "")
 		base := t.TempDir()
 		xdgData := filepath.Join(base, "xdg-data")
 		xdgCache := filepath.Join(base, "xdg-cache")
@@ -422,7 +430,7 @@ func TestCLI_ConfigPath(t *testing.T) {
 
 	t.Run("flag precedence and fail-closed blank flag/env validation", func(t *testing.T) {
 		isolateEnv(t)
-		t.Setenv("LAB_DATA_DIR", "")
+		t.Setenv("QUASARANK_DATA_DIR", "")
 		base := t.TempDir()
 		validEnv := filepath.Join(base, "valid.env")
 		if err := os.WriteFile(validEnv, []byte("QUASARANK_PORT=7810\n"), 0o600); err != nil {
@@ -881,7 +889,7 @@ func TestCLI_WebPortConflictFailsClosedOnUnrelatedProcess(t *testing.T) {
 
 func TestCLI_WebOpensBrowserWithBootstrapToken(t *testing.T) {
 	isolateEnv(t)
-	t.Setenv("LAB_BOOTSTRAP_TOKEN", "")
+	t.Setenv("QUASARANK_BOOTSTRAP_TOKEN", "")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1007,10 +1015,10 @@ func TestCLI_WebOpenBrowserErrorSynchronizedAndRedacted(t *testing.T) {
 }
 
 func TestCLI_WebBootstrapTokenEnv(t *testing.T) {
-	t.Run("valid 64-hex LAB_BOOTSTRAP_TOKEN is honored", func(t *testing.T) {
+	t.Run("valid 64-hex QUASARANK_BOOTSTRAP_TOKEN is honored", func(t *testing.T) {
 		isolateEnv(t)
 		wantToken := strings.Repeat("a1", 32)
-		t.Setenv("LAB_BOOTSTRAP_TOKEN", wantToken)
+		t.Setenv("QUASARANK_BOOTSTRAP_TOKEN", wantToken)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -1046,7 +1054,7 @@ func TestCLI_WebBootstrapTokenEnv(t *testing.T) {
 		cmd.SetArgs([]string{"web", "--port", "0"})
 
 		if err := cmd.ExecuteContext(ctx); err != nil {
-			t.Fatalf("lab web --port 0 failed: %v (stderr=%s)", err, errOut.String())
+			t.Fatalf("quasarank web --port 0 failed: %v (stderr=%s)", err, errOut.String())
 		}
 
 		parsed, err := url.Parse(openedURL)
@@ -1064,36 +1072,7 @@ func TestCLI_WebBootstrapTokenEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("short LAB_BOOTSTRAP_TOKEN fails closed", func(t *testing.T) {
-		isolateEnv(t)
-		t.Setenv("LAB_BOOTSTRAP_TOKEN", "short")
-
-		var out, errOut bytes.Buffer
-		browserCalled := false
-		cmd := cli.NewRootCmd(cli.Deps{
-			Version: "dev",
-			OpenBrowser: func(string) error {
-				browserCalled = true
-				return nil
-			},
-			Out:    &out,
-			ErrOut: &errOut,
-		})
-		cmd.SetArgs([]string{"web", "--port", "0", "--no-open"})
-
-		err := cmd.Execute()
-		if err == nil {
-			t.Fatalf("expected error for short LAB_BOOTSTRAP_TOKEN, got nil (stdout=%q)", out.String())
-		}
-		if browserCalled {
-			t.Fatalf("browser must not open when LAB_BOOTSTRAP_TOKEN is invalid")
-		}
-		if !strings.Contains(err.Error(), "LAB_BOOTSTRAP_TOKEN") || !strings.Contains(err.Error(), "32") {
-			t.Fatalf("expected LAB_BOOTSTRAP_TOKEN length validation error, got: %v", err)
-		}
-	})
-
-	t.Run("short QUASARANK_BOOTSTRAP_TOKEN fails closed naming the alias", func(t *testing.T) {
+	t.Run("short QUASARANK_BOOTSTRAP_TOKEN fails closed", func(t *testing.T) {
 		isolateEnv(t)
 		t.Setenv("QUASARANK_BOOTSTRAP_TOKEN", "short")
 
@@ -1117,8 +1096,153 @@ func TestCLI_WebBootstrapTokenEnv(t *testing.T) {
 		if browserCalled {
 			t.Fatalf("browser must not open when QUASARANK_BOOTSTRAP_TOKEN is invalid")
 		}
-		if !strings.Contains(err.Error(), "QUASARANK_BOOTSTRAP_TOKEN") {
-			t.Fatalf("expected the error to name QUASARANK_BOOTSTRAP_TOKEN, got: %v", err)
+		if !strings.Contains(err.Error(), "QUASARANK_BOOTSTRAP_TOKEN") || !strings.Contains(err.Error(), "32") {
+			t.Fatalf("expected QUASARANK_BOOTSTRAP_TOKEN length validation error, got: %v", err)
+		}
+	})
+}
+
+func TestWebCmd_BootstrapTokenIgnoresLegacyLabEnv(t *testing.T) {
+	reHex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+	for _, tc := range []struct {
+		name     string
+		labValue string
+	}{
+		{name: "short legacy LAB_BOOTSTRAP_TOKEN is ignored", labValue: "short"},
+		{name: "64-hex legacy LAB_BOOTSTRAP_TOKEN is ignored", labValue: strings.Repeat("b2", 32)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateEnv(t)
+			t.Setenv("LAB_BOOTSTRAP_TOKEN", tc.labValue)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var openedURL string
+			var out, errOut bytes.Buffer
+			cmd := cli.NewRootCmd(cli.Deps{
+				Version: "dev",
+				OpenBrowser: func(u string) error {
+					openedURL = u
+					cancel()
+					return nil
+				},
+				Out:    &out,
+				ErrOut: &errOut,
+			})
+			cmd.SetArgs([]string{"web", "--port", "0"})
+
+			if err := cmd.ExecuteContext(ctx); err != nil {
+				t.Fatalf("quasarank web --port 0 failed with LAB_BOOTSTRAP_TOKEN=%q: %v (stderr=%s)", tc.labValue, err, errOut.String())
+			}
+			parsed, err := url.Parse(openedURL)
+			if err != nil {
+				t.Fatalf("parse opened URL %q: %v", openedURL, err)
+			}
+			gotToken := parsed.Query().Get("token")
+			if !reHex64.MatchString(gotToken) {
+				t.Fatalf("expected generated 64-hex bootstrap token, got %q", gotToken)
+			}
+			if gotToken == tc.labValue {
+				t.Fatalf("quasarank web honored retired LAB_BOOTSTRAP_TOKEN %q", tc.labValue)
+			}
+		})
+	}
+}
+
+func TestCLI_IgnoresLegacyLabEnvVars(t *testing.T) {
+	t.Run("config check ignores LAB_FORMAT=bogus", func(t *testing.T) {
+		isolateEnv(t)
+		t.Setenv("LAB_FORMAT", "bogus")
+
+		out, stderr, err := runCLI(t, cli.Deps{}, "config", "check")
+		if err != nil {
+			t.Fatalf("config check failed under retired LAB_FORMAT=bogus: %v (stderr=%s)", err, stderr)
+		}
+		if !strings.Contains(out, "config: ok\n") {
+			t.Fatalf("config check output = %q, want default text summary", out)
+		}
+	})
+
+	t.Run("config path ignores LAB_DATA_DIR, LAB_CACHE_DIR, and LAB_FORMAT", func(t *testing.T) {
+		isolateEnv(t)
+		t.Setenv("QUASARANK_DATA_DIR", "")
+		base := t.TempDir()
+		xdgCfg := filepath.Join(base, "cfg")
+		xdgData := filepath.Join(base, "data")
+		xdgCache := filepath.Join(base, "cache")
+		t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+		t.Setenv("XDG_DATA_HOME", xdgData)
+		t.Setenv("XDG_CACHE_HOME", xdgCache)
+		t.Setenv("LAB_DATA_DIR", filepath.Join(base, "legacy-data"))
+		t.Setenv("LAB_CACHE_DIR", filepath.Join(base, "legacy-cache"))
+		t.Setenv("LAB_FORMAT", "bogus")
+
+		out, stderr, err := runCLI(t, cli.Deps{}, "config", "path")
+		if err != nil {
+			t.Fatalf("config path failed under retired LAB_* vars: %v (stderr=%s)", err, stderr)
+		}
+		want := fmt.Sprintf("config_dir: %s\nenv_file: %s\ndata_dir: %s\ncache_dir: %s\n",
+			filepath.Join(xdgCfg, "quasarank"),
+			filepath.Join(xdgCfg, "quasarank", ".env"),
+			filepath.Join(xdgData, "quasarank"),
+			filepath.Join(xdgCache, "quasarank"),
+		)
+		if out != want {
+			t.Fatalf("config path =\n%q\nwant:\n%q", out, want)
+		}
+	})
+
+	t.Run("web ignores LAB_BOOTSTRAP_TOKEN=short", func(t *testing.T) {
+		isolateEnv(t)
+		t.Setenv("LAB_BOOTSTRAP_TOKEN", "short")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var openedURL string
+		var out, errOut bytes.Buffer
+		cmd := cli.NewRootCmd(cli.Deps{
+			Version: "dev",
+			OpenBrowser: func(u string) error {
+				openedURL = u
+				cancel()
+				return nil
+			},
+			Out:    &out,
+			ErrOut: &errOut,
+		})
+		cmd.SetArgs([]string{"web", "--port", "0"})
+
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatalf("web failed under retired LAB_BOOTSTRAP_TOKEN=short: %v (stderr=%s)", err, errOut.String())
+		}
+		if openedURL == "" {
+			t.Fatal("web did not reach OpenBrowser under retired LAB_BOOTSTRAP_TOKEN=short")
+		}
+	})
+
+	t.Run("mcp token set ignores LAB_MCP_BEARER_TOKEN=short", func(t *testing.T) {
+		isolateEnv(t)
+		t.Setenv("LAB_MCP_BEARER_TOKEN", "short")
+
+		envFile := filepath.Join(t.TempDir(), "quasarank.env")
+		validToken := strings.Repeat("Ab0._~+/=-", 4)
+		out, stderr, err := runCLI(t, cli.Deps{In: strings.NewReader(validToken + "\n")},
+			"mcp", "token", "set", "--stdin", "--env-file", envFile)
+		if err != nil {
+			t.Fatalf("mcp token set failed under retired LAB_MCP_BEARER_TOKEN=short: %v (stderr=%s)", err, stderr)
+		}
+		if out != "configured: true\nsource: dotenv\n" {
+			t.Fatalf("mcp token set stdout = %q, want configured: true / source: dotenv", out)
+		}
+		statusOut, statusErr, err := runCLI(t, cli.Deps{}, "mcp", "token", "status", "--env-file", envFile)
+		if err != nil {
+			t.Fatalf("mcp token status failed under retired LAB_MCP_BEARER_TOKEN=short: %v (stderr=%s)", err, statusErr)
+		}
+		if statusOut != "configured: true\nsource: dotenv\n" {
+			t.Fatalf("mcp token status stdout = %q, want configured: true / source: dotenv", statusOut)
 		}
 	})
 }
@@ -1203,5 +1327,115 @@ func TestCLI_HelpEndsWithCanonicalDocsLine(t *testing.T) {
 				t.Errorf("help must not carry the free report link")
 			}
 		})
+	}
+}
+
+func TestCLI_DBProviderFlagsAndConflictFailClosed(t *testing.T) {
+	dir := isolateEnv(t)
+
+	// Verify root help documents --db-provider, --sqlite-path, and updated --database-url
+	// without adding new top-level subcommands.
+	helpOut, _, err := runCLI(t, cli.Deps{}, "--help")
+	if err != nil {
+		t.Fatalf("root --help failed: %v", err)
+	}
+	for _, want := range []string{
+		"--db-provider",
+		"Database backend: sqlite (default) or postgres",
+		"--sqlite-path",
+		"Path to local SQLite database file (defaults to <data-dir>/quasarank.db)",
+		"--database-url",
+		"PostgreSQL connection URL (selects postgres when --db-provider is unset)",
+	} {
+		if !strings.Contains(helpOut, want) {
+			t.Fatalf("root --help missing %q:\n%s", want, helpOut)
+		}
+	}
+
+	rootCmd := cli.NewRootCmd(cli.Deps{Version: "dev"})
+	var subNames []string
+	for _, c := range rootCmd.Commands() {
+		if c.IsAvailableCommand() {
+			subNames = append(subNames, c.Name())
+		}
+	}
+	wantSubs := []string{"audit", "config", "context", "cron", "jobs", "mcp", "project", "scrape", "version", "web"}
+	if strings.Join(subNames, ",") != strings.Join(wantSubs, ",") {
+		t.Fatalf("root subcommands = %v, want %v", subNames, wantSubs)
+	}
+
+	// 1. --db-provider postgres with no URL exits 2 on config check, project list, and web.
+	for _, args := range [][]string{
+		{"config", "check", "--db-provider", "postgres"},
+		{"project", "list", "--db-provider", "postgres"},
+		{"web", "--port", "0", "--no-open", "--db-provider", "postgres"},
+	} {
+		_, _, err := runCLI(t, cli.Deps{}, args...)
+		if !errors.Is(err, domain.ErrValidation) || cli.ExitCode(err) != 2 {
+			t.Fatalf("%v: err=%v exit=%d, want ErrValidation exit 2", args, err, cli.ExitCode(err))
+		}
+	}
+
+	// 2. --db-provider sqlite --database-url postgres://... conflicts at flag tier and exits 2 without echoing password.
+	const canaryPass = "CONFLICT_CANARY_PASS_5511"
+	conflictDSN := "postgres://user:" + canaryPass + "@127.0.0.1:5432/quasarank_test"
+	for _, args := range [][]string{
+		{"config", "check", "--db-provider", "sqlite", "--database-url", conflictDSN},
+		{"project", "list", "--db-provider", "sqlite", "--database-url", conflictDSN},
+	} {
+		stdout, stderr, err := runCLI(t, cli.Deps{}, args...)
+		if !errors.Is(err, domain.ErrValidation) || cli.ExitCode(err) != 2 {
+			t.Fatalf("%v: err=%v exit=%d, want ErrValidation exit 2", args, err, cli.ExitCode(err))
+		}
+		if strings.Contains(stdout+stderr+err.Error(), canaryPass) {
+			t.Fatalf("%v leaked database password", args)
+		}
+	}
+
+	// 3. --db-provider sqlite overrides .env QUASARANK_DATABASE_URL=postgres://... (unreachable).
+	envPath := filepath.Join(dir, "pg.env")
+	if err := os.WriteFile(envPath, []byte("QUASARANK_DATABASE_URL=postgres://user:secret@127.0.0.1:1/unreachable_test?connect_timeout=1\n"), 0o600); err != nil {
+		t.Fatalf("write pg.env: %v", err)
+	}
+	customSQLite := filepath.Join(t.TempDir(), "override.db")
+
+	out, stderr, err := runCLI(t, cli.Deps{},
+		"config", "check",
+		"--env-file", envPath,
+		"--db-provider", "sqlite",
+		"--sqlite-path", customSQLite,
+		"--format", "json",
+	)
+	if err != nil {
+		t.Fatalf("config check with --db-provider sqlite over .env failed: %v (stderr=%s)", err, stderr)
+	}
+	var summary map[string]any
+	if err := json.Unmarshal([]byte(out), &summary); err != nil {
+		t.Fatalf("unmarshal config check json: %v (raw=%q)", err, out)
+	}
+	if summary["db_provider"] != config.DBProviderSQLite || summary["sqlite_path"] != customSQLite {
+		t.Fatalf("config check summary db_provider=%v sqlite_path=%v, want sqlite/%s", summary["db_provider"], summary["sqlite_path"], customSQLite)
+	}
+
+	// Executing a DB-backed CLI command with the same override succeeds against customSQLite without touching Postgres.
+	out, stderr, err = runCLI(t, cli.Deps{},
+		"project", "list",
+		"--env-file", envPath,
+		"--db-provider", "sqlite",
+		"--sqlite-path", customSQLite,
+		"--format", "json",
+	)
+	if err != nil {
+		t.Fatalf("project list with --db-provider sqlite over .env failed: %v (stderr=%s)", err, stderr)
+	}
+	if _, statErr := os.Stat(customSQLite); statErr != nil {
+		t.Fatalf("expected custom sqlite db at %s: %v", customSQLite, statErr)
+	}
+	var listResp map[string]any
+	if err := json.Unmarshal([]byte(out), &listResp); err != nil {
+		t.Fatalf("parse project list json: %v (raw=%q)", err, out)
+	}
+	if _, ok := listResp["projects"]; !ok {
+		t.Fatalf("project list json missing projects key: %s", out)
 	}
 }

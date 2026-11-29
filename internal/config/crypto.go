@@ -30,7 +30,7 @@ const (
 
 // ResolveMasterKey resolves the 32-byte AES-256 master key from cfg.
 // Precedence: cfg.MasterKey (resolved by Load across Process ENV > .env) >
-// QUASARANK_MASTER_KEY / LAB_MASTER_KEY process env > <cfg.DataDir>/master.key (0600).
+// QUASARANK_MASTER_KEY process env > <cfg.DataDir>/master.key (0600).
 // A set-but-blank cfg.MasterKey or env variable fails closed without creating master.key.
 func ResolveMasterKey(cfg Config) ([]byte, error) {
 	if cfg.MasterKey != "" {
@@ -48,25 +48,25 @@ func ResolveMasterKey(cfg Config) ([]byte, error) {
 }
 
 // LoadOrCreateMasterKey resolves the 32-byte AES-256 master key.
-// When QUASARANK_MASTER_KEY (or the legacy LAB_MASTER_KEY) is set, it is decoded from
-// 64-char hex or base64; a set-but-blank value fails closed. Otherwise, <dataDir>/master.key
+// When QUASARANK_MASTER_KEY is set, it is decoded from 64-char hex or base64;
+// a set-but-blank value fails closed. Otherwise, <dataDir>/master.key
 // is read or created atomically with mode 0600.
 func LoadOrCreateMasterKey(dataDir string) ([]byte, error) {
-	if rawEnv, envName := LookupEnv("LAB_MASTER_KEY"); rawEnv != "" {
+	if rawEnv := LookupEnv("QUASARANK_MASTER_KEY"); rawEnv != "" {
 		envVal := strings.TrimSpace(rawEnv)
 		if envVal == "" {
 			// A set-but-blank variable must fail closed instead of silently falling back to master.key.
-			return nil, fmt.Errorf("invalid %s: must not be blank", envName)
+			return nil, errors.New("invalid QUASARANK_MASTER_KEY: must not be blank")
 		}
 		key, err := parseMasterKey(envVal)
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s: %w", envName, err)
+			return nil, fmt.Errorf("invalid QUASARANK_MASTER_KEY: %w", err)
 		}
 		return key, nil
 	}
 
 	if strings.TrimSpace(dataDir) == "" {
-		return nil, errors.New("dataDir must not be empty when QUASARANK_MASTER_KEY and LAB_MASTER_KEY are unset")
+		return nil, errors.New("dataDir must not be empty when QUASARANK_MASTER_KEY is unset")
 	}
 
 	keyPath := filepath.Join(dataDir, masterKeyFile)

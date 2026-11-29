@@ -33,9 +33,8 @@ const (
 	// mcpTokenRestartNote is written to stderr after every successful token mutation.
 	mcpTokenRestartNote = "note: restart any running quasarank web process to pick up the updated .env token"
 
-	mcpBearerTokenEnvKey    = "QUASARANK_MCP_BEARER_TOKEN"
-	mcpBearerTokenLabEnvKey = "LAB_MCP_BEARER_TOKEN"
-	mcpTokenRandomBytes     = 32
+	mcpBearerTokenEnvKey = "QUASARANK_MCP_BEARER_TOKEN"
+	mcpTokenRandomBytes  = 32
 )
 
 var (
@@ -315,21 +314,17 @@ func resolveMCPTokenTarget(cmd *cobra.Command, gf *globalFlags) (mcpTokenTarget,
 	}, nil
 }
 
-// mcpTokenEnvLockError names the environment variable that actually supplies the MCP bearer
-// token (QUASARANK_MCP_BEARER_TOKEN preferred over LAB_MCP_BEARER_TOKEN), so the user is told
-// to unset the variable that is really set. It wraps domain.ErrValidation.
-func mcpTokenEnvLockError(envName string) error {
-	if envName == "" {
-		envName = config.PublicEnvPrefix + "MCP_BEARER_TOKEN or LAB_MCP_BEARER_TOKEN"
-	}
-	return fmt.Errorf("%w: %s is set in the environment and overrides stored tokens; unset it first", domain.ErrValidation, envName)
+// mcpTokenEnvLockError names QUASARANK_MCP_BEARER_TOKEN when it is exported in the process
+// environment and overrides stored tokens. It wraps domain.ErrValidation.
+func mcpTokenEnvLockError() error {
+	return fmt.Errorf("%w: %s is set in the environment and overrides stored tokens; unset it first", domain.ErrValidation, mcpBearerTokenEnvKey)
 }
 
-// checkMCPTokenProcessEnvLock refuses mutations when QUASARANK_MCP_BEARER_TOKEN or
-// LAB_MCP_BEARER_TOKEN is exported in the process environment.
+// checkMCPTokenProcessEnvLock refuses mutations when QUASARANK_MCP_BEARER_TOKEN is exported
+// in the process environment.
 func checkMCPTokenProcessEnvLock() error {
-	if val, name, set := config.LookupProcessEnv(mcpBearerTokenLabEnvKey); set && val != "" {
-		return mcpTokenEnvLockError(name)
+	if val, set := config.LookupProcessEnv(mcpBearerTokenEnvKey); set && val != "" {
+		return mcpTokenEnvLockError()
 	}
 	return nil
 }
@@ -338,13 +333,13 @@ func checkMCPTokenProcessEnvLock() error {
 // comes from Process ENV ("env"), the target .env file ("dotenv"), or is unset ("default").
 // It reads envFile at most once and skips disk reads during go test unless explicit is true.
 func inspectMCPTokenStatus(envFile string, explicit bool) (mcpTokenStatus, map[string]string, bool, error) {
-	if val, name, set := config.LookupProcessEnv(mcpBearerTokenLabEnvKey); set && val != "" {
+	if val, set := config.LookupProcessEnv(mcpBearerTokenEnvKey); set && val != "" {
 		trimmed := strings.TrimSpace(val)
 		if trimmed == "" {
-			return mcpTokenStatus{}, nil, false, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, name, config.ErrInvalidMCPBearerToken)
+			return mcpTokenStatus{}, nil, false, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, mcpBearerTokenEnvKey, config.ErrInvalidMCPBearerToken)
 		}
 		if err := config.ValidateMCPBearerToken(trimmed); err != nil {
-			return mcpTokenStatus{}, nil, false, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, name, err)
+			return mcpTokenStatus{}, nil, false, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, mcpBearerTokenEnvKey, err)
 		}
 		return mcpTokenStatus{Configured: true, Source: "env"}, nil, false, nil
 	}
@@ -356,13 +351,13 @@ func inspectMCPTokenStatus(envFile string, explicit bool) (mcpTokenStatus, map[s
 		return mcpTokenStatus{}, nil, true, err
 	}
 	if exists {
-		if val, name, set := config.LookupDotEnv(dotEnv, mcpBearerTokenLabEnvKey); set && val != "" {
+		if val, set := config.LookupDotEnv(dotEnv, mcpBearerTokenEnvKey); set && val != "" {
 			trimmed := strings.TrimSpace(val)
 			if trimmed == "" {
-				return mcpTokenStatus{}, dotEnv, true, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, name, config.ErrInvalidMCPBearerToken)
+				return mcpTokenStatus{}, dotEnv, true, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, mcpBearerTokenEnvKey, config.ErrInvalidMCPBearerToken)
 			}
 			if err := config.ValidateMCPBearerToken(trimmed); err != nil {
-				return mcpTokenStatus{}, dotEnv, true, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, name, err)
+				return mcpTokenStatus{}, dotEnv, true, fmt.Errorf("%w: invalid %s: %w", domain.ErrValidation, mcpBearerTokenEnvKey, err)
 			}
 			return mcpTokenStatus{Configured: true, Source: "dotenv"}, dotEnv, true, nil
 		}

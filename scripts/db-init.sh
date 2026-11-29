@@ -6,10 +6,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ENV_FILE="${ENV_FILE:-${APP_DIR}/.env.local}"
 
-QUASARANK_PG_ROLE="${QUASARANK_PG_ROLE:-${LAB_PG_ROLE:-quasarank}}"
-QUASARANK_PG_HOST="${QUASARANK_PG_HOST:-${LAB_PG_HOST:-127.0.0.1}}"
-QUASARANK_PG_PORT="${QUASARANK_PG_PORT:-${LAB_PG_PORT:-}}"
-QUASARANK_PG_PASSWORD="${QUASARANK_PG_PASSWORD:-${LAB_PG_PASSWORD:-}}"
+QUASARANK_PG_ROLE="${QUASARANK_PG_ROLE:-quasarank}"
+QUASARANK_PG_HOST="${QUASARANK_PG_HOST:-127.0.0.1}"
+QUASARANK_PG_PORT="${QUASARANK_PG_PORT:-}"
+QUASARANK_PG_PASSWORD="${QUASARANK_PG_PASSWORD:-}"
 QUASARANK_PG_DEV_DB="${QUASARANK_PG_DEV_DB:-quasarank}"
 QUASARANK_PG_TEST_DB="${QUASARANK_PG_TEST_DB:-quasarank_test}"
 COMPOSE_FILE="${APP_DIR}/compose.yaml"
@@ -80,14 +80,23 @@ url_decode() {
 
 if [[ -z "${QUASARANK_PG_PASSWORD:-}" && -f "${ENV_FILE}" ]]; then
   bom=$'\xEF\xBB\xBF'
-  for dsn_key in QUASARANK_DATABASE_URL LAB_DATABASE_URL DATABASE_URL QUASARANK_TEST_DATABASE_URL LAB_TEST_DATABASE_URL; do
-    existing_url="$(grep -E "^(${bom})?[[:space:]]*(export[[:space:]]+)?${dsn_key}[[:space:]]*=[[:space:]]*[\"']?postgres(ql)?://" "${ENV_FILE}" | head -n 1 | cut -d= -f2- || true)"
+  dq_re='^"([^"]*)"([[:space:]]*(#.*)?)?$'
+  sq_re="^'([^']*)'([[:space:]]*(#.*)?)?$"
+  for dsn_key in QUASARANK_DATABASE_URL QUASARANK_TEST_DATABASE_URL; do
+    existing_url="$(grep -m 1 -E "^(${bom})?[[:space:]]*(export[[:space:]]+)?${dsn_key}[[:space:]]*=" "${ENV_FILE}" | cut -d= -f2- || true)"
+    existing_url="${existing_url%$'\r'}"
     existing_url="${existing_url#"${existing_url%%[![:space:]]*}"}"
     existing_url="${existing_url%"${existing_url##*[![:space:]]}"}"
-    existing_url="${existing_url#\"}"
-    existing_url="${existing_url%\"}"
-    existing_url="${existing_url#\'}"
-    existing_url="${existing_url%\'}"
+    if [[ "${existing_url}" =~ ${dq_re} ]]; then
+      existing_url="${BASH_REMATCH[1]}"
+    elif [[ "${existing_url}" =~ ${sq_re} ]]; then
+      existing_url="${BASH_REMATCH[1]}"
+    elif [[ "${existing_url}" == \#* ]]; then
+      existing_url=""
+    else
+      existing_url="${existing_url%%[[:space:]]#*}"
+      existing_url="${existing_url%"${existing_url##*[![:space:]]}"}"
+    fi
     if [[ "${existing_url}" =~ ^postgres(ql)?://([^:]+):([^@]+)@ ]]; then
       if [[ "${BASH_REMATCH[2]}" == "${QUASARANK_PG_ROLE}" && -n "${BASH_REMATCH[3]}" ]]; then
         QUASARANK_PG_PASSWORD="$(url_decode "${BASH_REMATCH[3]}")"
@@ -129,6 +138,7 @@ chmod 0600 "${tmp_env}"
 env_source="${ENV_FILE}"
 [[ -f "${env_source}" ]] || env_source="${ENV_EXAMPLE}"
 DEV_URL="${dev_url}" TEST_URL="${test_url}" awk '
+  function provider_line() { return "QUASARANK_DB_PROVIDER=postgres" }
   function dev_line() { return "QUASARANK_DATABASE_URL=" ENVIRON["DEV_URL"] }
   function test_line() { return "QUASARANK_TEST_DATABASE_URL=" ENVIRON["TEST_URL"] }
   function is_header(line) {
@@ -136,13 +146,14 @@ DEV_URL="${dev_url}" TEST_URL="${test_url}" awk '
     return line == header
   }
   BEGIN {
-    legacy = "^[[:space:]]*(#[[:space:]]*)?(export[[:space:]]+)?(LAB_DATABASE_URL|DATABASE_URL|LAB_TEST_DATABASE_URL)[[:space:]]*="
+    provider_re = "^[[:space:]]*(#[[:space:]]*)?(export[[:space:]]+)?QUASARANK_DB_PROVIDER[[:space:]]*="
     dev_re = "^[[:space:]]*(export[[:space:]]+)?QUASARANK_DATABASE_URL[[:space:]]*="
     test_re = "^[[:space:]]*(#[[:space:]]*)?(export[[:space:]]+)?QUASARANK_TEST_DATABASE_URL[[:space:]]*="
     header = "# --- Storage & Database ---"
   }
   FNR == 1 { sub(/^\357\273\277/, "") }
   NR == FNR {
+    if ($0 ~ provider_re) has_provider = 1
     if ($0 ~ dev_re) has_dev = 1
     if ($0 ~ test_re) has_test = 1
     if (is_header($0)) has_header = 1
@@ -150,17 +161,37 @@ DEV_URL="${dev_url}" TEST_URL="${test_url}" awk '
   }
   FNR == 1 && !has_dev && !has_header {
     print header
+    if (!has_provider) {
+      print provider_line()
+      provider_done = 1
+    }
     print dev_line()
-    if (!has_test) print test_line()
+    dev_done = 1
+    if (!has_test) {
+      print test_line()
+      test_done = 1
+    }
     print ""
     inserted = 1
   }
-  $0 ~ legacy { next }
+  $0 ~ provider_re {
+    if (provider_done) next
+    provider_done = 1
+    print provider_line()
+    next
+  }
   $0 ~ dev_re {
     if (dev_done) next
     dev_done = 1
+    if (!has_provider && !provider_done) {
+      print provider_line()
+      provider_done = 1
+    }
     print dev_line()
-    if (!has_test) print test_line()
+    if (!has_test && !test_done) {
+      print test_line()
+      test_done = 1
+    }
     next
   }
   $0 ~ test_re {
@@ -172,16 +203,25 @@ DEV_URL="${dev_url}" TEST_URL="${test_url}" awk '
   {
     print
     if (is_header($0) && !has_dev && !inserted) {
+      if (!has_provider && !provider_done) {
+        print provider_line()
+        provider_done = 1
+      }
       print dev_line()
-      if (!has_test) print test_line()
+      dev_done = 1
+      if (!has_test && !test_done) {
+        print test_line()
+        test_done = 1
+      }
       inserted = 1
     }
   }
   END {
     if (!has_dev && !inserted) {
       print header
+      if (!has_provider && !provider_done) print provider_line()
       print dev_line()
-      if (!has_test) print test_line()
+      if (!has_test && !test_done) print test_line()
     }
   }
 ' "${env_source}" "${env_source}" >"${tmp_env}"

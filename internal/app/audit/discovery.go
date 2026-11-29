@@ -15,7 +15,6 @@ import (
 
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -440,7 +439,7 @@ func fetchRobotsTxtText(
 	if readErr != nil {
 		return nil
 	}
-	clean := postgres.SanitizeNUL(string(raw))
+	clean := domain.SanitizeNUL(string(raw))
 	return &clean
 }
 
@@ -657,7 +656,7 @@ func parseSitemapXML(body []byte, finalURL string) (nestedSitemaps []string, pag
 		case xml.EndElement:
 			name := strings.ToLower(t.Name.Local)
 			if name == "loc" && inLoc {
-				rawLoc := strings.TrimSpace(postgres.SanitizeNUL(locBuf.String()))
+				rawLoc := strings.TrimSpace(domain.SanitizeNUL(locBuf.String()))
 				if rawLoc != "" {
 					if norm, ok := NormalizeURL(rawLoc, finalURL, false); ok {
 						parent := parentTag()

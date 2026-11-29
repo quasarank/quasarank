@@ -198,14 +198,25 @@ func TestCLI_ProjectLifecycleTextAndJSON(t *testing.T) {
 		t.Fatalf("expected exit code 2 for conflicting brand-name flags, got %d (err=%v)", got, err)
 	}
 
-	// Missing required flag --name and missing --database-url map to exit code 2.
+	// Missing required flag --name maps to exit code 2.
 	_, _, err = runCLI(t, cli.Deps{}, "project", "create", "--database-url", dsn)
 	if got := cli.ExitCode(err); got != 2 {
 		t.Fatalf("expected exit code 2 for missing --name flag, got %d (err=%v)", got, err)
 	}
-	_, _, err = runCLI(t, cli.Deps{}, "project", "list")
+	// Empty config boots default SQLite in isolated data dir; explicit --db-provider postgres without URL exits 2.
+	sqliteOut, sqliteErr, err := runCLI(t, cli.Deps{}, "project", "list", "--format", "json")
+	if err != nil {
+		t.Fatalf("expected empty-config project list to succeed on default SQLite, got err=%v (stderr=%s)", err, sqliteErr)
+	}
+	var sqliteListResp struct {
+		Projects []projects.Project `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(sqliteOut), &sqliteListResp); err != nil {
+		t.Fatalf("parse default SQLite project list json: %v (raw=%q)", err, sqliteOut)
+	}
+	_, _, err = runCLI(t, cli.Deps{}, "project", "list", "--db-provider", "postgres")
 	if got := cli.ExitCode(err); got != 2 {
-		t.Fatalf("expected exit code 2 when database_url is missing, got %d (err=%v)", got, err)
+		t.Fatalf("expected exit code 2 when --db-provider postgres has no database_url, got %d (err=%v)", got, err)
 	}
 
 	// Clearing brand name works cleanly.
@@ -541,13 +552,13 @@ func TestCLI_CronTickAndJobsCommands(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed a project and a due maintenance_prune interval schedule.
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
+	projSvc := projects.NewService(postgres.NewProjectRepository(pool))
 	proj, err := projSvc.Create(ctx, projects.CreateProjectInput{Name: "CronProj"})
 	if err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
 
-	jobsRepo := jobs.NewRepository(pool)
+	jobsRepo := jobs.NewRepository(postgres.NewJobsStore(pool))
 	interval := 3600
 	pastDue := time.Now().UTC().Add(-5 * time.Minute)
 	_, err = jobsRepo.CreateSchedule(ctx, jobs.CreateScheduleInput{
@@ -643,7 +654,7 @@ func TestCLI_CronTickAndJobsCommands(t *testing.T) {
 	}
 
 	// 3. Seed a queued job + step ledger row to verify lab jobs status --steps and lab jobs cancel.
-	eng := jobs.NewEngine(pool, nil, jobs.EngineConfig{})
+	eng := jobs.NewEngine(postgres.NewJobsStore(pool), nil, jobs.EngineConfig{})
 	queuedJob, err := eng.Enqueue(ctx, jobs.EnqueueRequest{
 		ProjectID: &proj.ID,
 		JobType:   "custom_test_job",
@@ -863,7 +874,7 @@ func TestCLI_WebWithDatabaseStartsAndShutsDownEngineCleanly(t *testing.T) {
 	pool, dsn := openCLITestPool(t)
 
 	// Enqueue one maintenance_prune job beforehand to verify lab web's Engine starts and drains it.
-	seedEng := jobs.NewEngine(pool, nil, jobs.EngineConfig{})
+	seedEng := jobs.NewEngine(postgres.NewJobsStore(pool), nil, jobs.EngineConfig{})
 	seededJob, err := seedEng.Enqueue(context.Background(), jobs.EnqueueRequest{
 		JobType: jobs.JobTypeMaintenancePrune,
 	})

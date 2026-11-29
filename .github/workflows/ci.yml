@@ -79,6 +79,14 @@ jobs:
           npm --prefix ./web run typecheck
           npm --prefix ./web run test
           npm --prefix ./web run build
+      - name: Go format check
+        run: |
+          set -euo pipefail
+          bad="$(gofmt -l .)"
+          if [ -n "$bad" ]; then
+            printf 'gofmt drift:\n%s\n' "$bad" >&2
+            exit 1
+          fi
       - name: Go vet
         run: go vet ./...
       - name: Go tests

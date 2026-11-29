@@ -45,6 +45,9 @@ var (
 	// ErrPaidStepUncertain indicates a crash left a paid_submission step in running state; fail closed
 	// to prevent duplicate paid upstream calls.
 	ErrPaidStepUncertain = errors.New("domain: paid step state uncertain")
+
+	// ErrDatabase indicates a persistence or database driver failure.
+	ErrDatabase = errors.New("domain: database error")
 )
 
 // ErrorStatusAndCode maps a domain sentinel error (including wrapped errors) to its

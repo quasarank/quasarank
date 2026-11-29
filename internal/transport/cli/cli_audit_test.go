@@ -1302,8 +1302,8 @@ func TestAuditCLI_WebMalformedEnvJWKWarnsOnceAndStartsUnsigned(t *testing.T) {
 	isolateEnv(t)
 	_, dsn := openCLITestPool(t)
 	const marker = "MALFORMED_JWK_SECRET_MARKER_0x51"
-	t.Setenv("LAB_WEB_BOT_AUTH_JWK", `{"kty":"OKP","crv":"Ed25519","x":"short","d":"`+marker+`"}`)
-	t.Setenv("LAB_WEB_BOT_AUTH_ORIGIN", "https://bot.example.com")
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_JWK", `{"kty":"OKP","crv":"Ed25519","x":"short","d":"`+marker+`"}`)
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_ORIGIN", "https://bot.example.com")
 
 	var dirStatus int
 	var probeErr error

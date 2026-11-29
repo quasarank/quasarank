@@ -18,14 +18,16 @@ Use "GEO" for generative AI search. Do not add proprietary algorithms; external 
 
 ## Local gate
 
+Quasarank defaults at runtime to embedded pure-Go SQLite (`<QUASARANK_DATA_DIR>/quasarank.db`, mode `0600`), so `quasarank web` and CLI commands run without Docker or an external database. Local development and the contributor test gate verify both SQLite and PostgreSQL 16 backends (including `internal/infra/db/schema_parity_test.go` and `TestRepo_DBDriverIsolation`).
+
 Prerequisites, once per checkout:
 
 ```bash
 npm --prefix ./web ci                  # web lint, typecheck, test and build need node_modules
-docker compose up -d && make db-init   # PostgreSQL 16 on 127.0.0.1:7813; writes QUASARANK_DATABASE_URL and QUASARANK_TEST_DATABASE_URL to ./.env.local
+docker compose up -d && make db-init   # PostgreSQL 16 on 127.0.0.1:7813; writes QUASARANK_DB_PROVIDER=postgres, QUASARANK_DATABASE_URL and QUASARANK_TEST_DATABASE_URL to ./.env.local
 ```
 
-The Go database tests read `QUASARANK_TEST_DATABASE_URL` from the environment, or from `./.env.local` (the legacy `LAB_TEST_DATABASE_URL` name still works as a fallback), and refuse any database whose name does not end in `_test`. `make test` itself never loads `.env.local` into the environment. `make lint` runs `scripts/env-align-check.py`, which fails when `.env.local` declares a key that `.env.example` does not, repeats a key, or is not mode `0600`; it reports key names only.
+SQLite tests run against isolated temporary database files (`testutil.NewTempSQLitePath`), while PostgreSQL integration and dual-backend schema parity tests read `QUASARANK_TEST_DATABASE_URL` from the environment, or from `./.env.local`, and refuse any database whose name does not end in `_test`. `make test` itself never loads `.env.local` into the environment. `make lint` runs `scripts/env-align-check.py`, which fails when `.env.local` declares a key that `.env.example` does not, repeats a key, or is not mode `0600`; it reports key names only. Schema changes must ship matching migrations under both `migrations/` and `migrations/sqlite/`.
 
 Run this inside the module root before opening a pull request:
 

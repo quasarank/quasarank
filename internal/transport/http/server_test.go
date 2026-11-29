@@ -4,9 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quasarank/quasarank/internal/app/audit"
+	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/jobs"
+	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/provider"
 	"github.com/quasarank/quasarank/internal/testutil"
@@ -538,4 +547,203 @@ func findCookie(t *testing.T, cookies []*http.Cookie, name string) *http.Cookie 
 	}
 	t.Fatalf("cookie %q not found in %v", name, cookies)
 	return nil
+}
+
+func TestMethodNotAllowed_RegisteredRoutesAndFallbackBoundaries(t *testing.T) {
+	t.Parallel()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	jwk := fmt.Sprintf(
+		`{"kty":"OKP","crv":"Ed25519","x":"%s","d":"%s"}`,
+		base64.RawURLEncoding.EncodeToString(pub),
+		base64.RawURLEncoding.EncodeToString(priv.Seed()),
+	)
+	botCfg := config.DefaultConfig()
+	botCfg.Crawler.WebBotAuthJWK = jwk
+	botCfg.Crawler.SignatureAgentOrigin = "https://bot.example.com"
+
+	var logBuf bytes.Buffer
+	rawLogger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	projSvc := projects.NewService(nil)
+	srv := newTestServer(t, httpserver.Options{
+		Logger:         rawLogger,
+		Projects:       projSvc,
+		ProjectContext: projctx.NewService(nil, projSvc),
+		Scraper:        scrape.New(nil, nil),
+		JobsRepo:       jobs.NewRepository(nil),
+		JobsEngine:     jobs.NewEngine(nil, nil, jobs.EngineConfig{}),
+		Audits:         audit.NewService(audit.ServiceOptions{}),
+		WebBotAuth:     audit.NewWebBotAuthSigner(audit.WebBotAuthOptions{Config: botCfg}),
+	})
+	h := srv.Handler()
+	sessCookie := exchangeSessionCookie(t, h, srv.BootstrapToken())
+
+	assert405 := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			t.Fatalf("Content-Type = %q, want application/json", ct)
+		}
+		env := assertErrorEnvelope(t, rec, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		if env.Error != "method not allowed" {
+			t.Fatalf("error = %q, want %q", env.Error, "method not allowed")
+		}
+	}
+
+	assert404 := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if strings.Contains(rec.Body.String(), "<html") {
+			t.Fatalf("404 response leaked SPA HTML: %q", rec.Body.String())
+		}
+		env := assertErrorEnvelope(t, rec, http.StatusNotFound, "NOT_FOUND")
+		if env.Error != "not found" {
+			t.Fatalf("error = %q, want %q", env.Error, "not found")
+		}
+	}
+
+	const sampleID = "00000000-0000-0000-0000-000000000001"
+
+	t.Run("registered_routes_wrong_method_return_405", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			method string
+			path   string
+			cookie *http.Cookie
+			body   string
+		}{
+			{name: "put_projects_authed", method: http.MethodPut, path: "/api/v1/projects", cookie: sessCookie, body: `{"name":"Probe"}`},
+			{name: "put_projects_unauthed", method: http.MethodPut, path: "/api/v1/projects", body: `{"name":"Probe"}`},
+			{name: "delete_projects_collection", method: http.MethodDelete, path: "/api/v1/projects", cookie: sessCookie},
+			{name: "post_project_by_id", method: http.MethodPost, path: "/api/v1/projects/" + sampleID, cookie: sessCookie},
+			{name: "put_project_by_id", method: http.MethodPut, path: "/api/v1/projects/" + sampleID, cookie: sessCookie},
+			{name: "get_project_archive", method: http.MethodGet, path: "/api/v1/projects/" + sampleID + "/archive", cookie: sessCookie},
+			{name: "delete_project_context", method: http.MethodDelete, path: "/api/v1/projects/" + sampleID + "/context", cookie: sessCookie},
+			{name: "get_scrape_read_pages", method: http.MethodGet, path: "/api/v1/scrape/read-pages", cookie: sessCookie},
+			{name: "put_jobs", method: http.MethodPut, path: "/api/v1/jobs", cookie: sessCookie},
+			{name: "get_cron_tick", method: http.MethodGet, path: "/api/v1/cron/tick", cookie: sessCookie},
+			{name: "put_project_audits", method: http.MethodPut, path: "/api/v1/projects/" + sampleID + "/audits", cookie: sessCookie},
+			{name: "post_crawler_credentials", method: http.MethodPost, path: "/api/v1/projects/" + sampleID + "/crawler-credentials", cookie: sessCookie},
+			{name: "post_session", method: http.MethodPost, path: "/api/v1/session", cookie: sessCookie},
+			{name: "post_events", method: http.MethodPost, path: "/api/v1/events", cookie: sessCookie},
+			{name: "post_health", method: http.MethodPost, path: "/api/v1/health"},
+			{name: "delete_health", method: http.MethodDelete, path: "/api/v1/health"},
+			{name: "get_auth_exchange", method: http.MethodGet, path: "/api/v1/auth/exchange"},
+			{name: "delete_auth_exchange", method: http.MethodDelete, path: "/api/v1/auth/exchange"},
+			{name: "post_signatures_directory", method: http.MethodPost, path: httpserver.SignaturesDirectoryPath},
+			{name: "delete_signatures_directory", method: http.MethodDelete, path: httpserver.SignaturesDirectoryPath},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := doJSONRequest(t, h, tc.method, tc.path, tc.cookie, tc.body)
+				assert405(t, rec)
+			})
+		}
+	})
+
+	t.Run("unmounted_and_unknown_api_paths_return_404_json", func(t *testing.T) {
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodGet, "/api"},
+			{http.MethodPut, "/api"},
+			{http.MethodGet, "/api/v1"},
+			{http.MethodPost, "/api/v1"},
+			{http.MethodGet, "/api/v1/nonexistent"},
+			{http.MethodPost, "/api/v1/nonexistent"},
+			{http.MethodPut, "/api/v1/nonexistent"},
+			{http.MethodPatch, "/api/v1/settings"},
+			{http.MethodGet, "/api/v1/projects/" + sampleID + "/nonexistent"},
+			{http.MethodPut, "/api/v1/projects/" + sampleID + "/nonexistent"},
+		} {
+			assert404(t, doJSONRequest(t, h, tc.method, tc.path, sessCookie, ""))
+		}
+
+		// DB-less server leaves service routes unmounted (404), while mounted health still returns 405 on POST.
+		dbLess := newTestServer(t, httpserver.Options{})
+		dbLessH := dbLess.Handler()
+		dbLessCookie := exchangeSessionCookie(t, dbLessH, dbLess.BootstrapToken())
+		assert404(t, doJSONRequest(t, dbLessH, http.MethodGet, "/api/v1/projects", dbLessCookie, ""))
+		assert404(t, doJSONRequest(t, dbLessH, http.MethodPut, "/api/v1/projects", dbLessCookie, `{"name":"x"}`))
+		assert405(t, doJSONRequest(t, dbLessH, http.MethodPost, "/api/v1/health", nil, ""))
+	})
+
+	t.Run("spa_fallback_head_and_mutating_methods", func(t *testing.T) {
+		for _, p := range []string{"/", "/projects/demo/audit"} {
+			rec := doJSONRequest(t, h, http.MethodHead, p, nil, "")
+			if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+				t.Fatalf("HEAD %s status=%d bodyLen=%d, want 200 and 0", p, rec.Code, rec.Body.Len())
+			}
+			if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+				t.Fatalf("HEAD %s Content-Type = %q, want text/html", p, ct)
+			}
+		}
+
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodPost, "/"},
+			{http.MethodPut, "/projects/demo/audit"},
+			{http.MethodOptions, "/"},
+			{http.MethodPost, "/?token=" + srv.BootstrapToken()},
+		} {
+			rec := doJSONRequest(t, h, tc.method, tc.path, nil, "")
+			assert405(t, rec)
+			if len(rec.Result().Cookies()) != 0 {
+				t.Fatalf("%s %s unexpectedly issued cookies: %v", tc.method, tc.path, rec.Result().Cookies())
+			}
+		}
+	})
+
+	t.Run("host_origin_guard_and_logger_wrap_405", func(t *testing.T) {
+		crossOrigin := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:7810/api/v1/projects", strings.NewReader(`{}`))
+		crossOrigin.Host = "127.0.0.1:7810"
+		crossOrigin.Header.Set("Origin", "http://evil.example")
+		crossRec := httptest.NewRecorder()
+		h.ServeHTTP(crossRec, crossOrigin)
+		env := assertErrorEnvelope(t, crossRec, http.StatusForbidden, "FORBIDDEN")
+		if env.Error != "forbidden origin" {
+			t.Fatalf("error = %q, want forbidden origin", env.Error)
+		}
+
+		spoofedAPI := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7810/api/v1/health", nil)
+		spoofedAPI.Host = "evil.com:7810"
+		spoofedAPIRec := httptest.NewRecorder()
+		h.ServeHTTP(spoofedAPIRec, spoofedAPI)
+		assertErrorEnvelope(t, spoofedAPIRec, http.StatusForbidden, "FORBIDDEN")
+
+		// Configured WebBotAuth admits Host: bot.example.com on GET, but non-GET/HEAD must hit strict HostOriginGuard (403, not 405).
+		dirGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7810"+httpserver.SignaturesDirectoryPath, nil)
+		dirGet.Host = "bot.example.com"
+		dirGetRec := httptest.NewRecorder()
+		h.ServeHTTP(dirGetRec, dirGet)
+		if dirGetRec.Code != http.StatusOK {
+			t.Fatalf("GET directory with configured agent origin = %d, want 200", dirGetRec.Code)
+		}
+
+		dirDel := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:7810"+httpserver.SignaturesDirectoryPath, nil)
+		dirDel.Host = "bot.example.com"
+		dirDelRec := httptest.NewRecorder()
+		h.ServeHTTP(dirDelRec, dirDel)
+		assertErrorEnvelope(t, dirDelRec, http.StatusForbidden, "FORBIDDEN")
+
+		logged := logBuf.String()
+		if !strings.Contains(logged, "status=405") {
+			t.Fatalf("expected RequestLogger to record status=405, got logs: %s", logged)
+		}
+		if strings.Contains(logged, srv.BootstrapToken()) || strings.Contains(logged, sessCookie.Value) {
+			t.Fatalf("RequestLogger leaked bootstrap token or session cookie")
+		}
+	})
+
+	t.Run("valid_methods_preserve_401_and_unmounted_mcp_404", func(t *testing.T) {
+		forged := &http.Cookie{Name: httpserver.SessionCookieName, Value: "forged-cookie-value"}
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodGet, "/api/v1/projects"},
+			{http.MethodPost, "/api/v1/projects"},
+			{http.MethodGet, "/api/v1/session"},
+		} {
+			assertErrorEnvelope(t, doJSONRequest(t, h, tc.method, tc.path, nil, ""), http.StatusUnauthorized, "UNAUTHORIZED")
+			assertErrorEnvelope(t, doJSONRequest(t, h, tc.method, tc.path, forged, ""), http.StatusUnauthorized, "UNAUTHORIZED")
+		}
+		assert404(t, doJSONRequest(t, h, http.MethodPut, httpserver.MCPPath, sessCookie, ""))
+	})
 }

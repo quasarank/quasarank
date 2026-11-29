@@ -70,9 +70,12 @@ func TestCLI_ScrapeFollowsOutboundEgressMode(t *testing.T) {
 	_, err = run(srv.URL)
 	wantExit(err, 3)
 
+	// Retired LAB_OUTBOUND_EGRESS_MODE is ignored even when QUASARANK_OUTBOUND_EGRESS_MODE is unset.
+	t.Setenv("QUASARANK_OUTBOUND_EGRESS_MODE", "")
 	t.Setenv("LAB_OUTBOUND_EGRESS_MODE", "loopback_only")
 	_, err = run(srv.URL)
 	wantExit(err, 3)
+	t.Setenv("LAB_OUTBOUND_EGRESS_MODE", "")
 
 	t.Setenv("QUASARANK_OUTBOUND_EGRESS_MODE", "open")
 	_, err = run(srv.URL)

@@ -24,10 +24,12 @@ import (
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/config"
+	"github.com/quasarank/quasarank/internal/infra/db"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/provider"
+	"github.com/quasarank/quasarank/internal/testutil"
 	"github.com/quasarank/quasarank/internal/testutil/mcptest"
 	"github.com/quasarank/quasarank/internal/transport/cli"
 	httpserver "github.com/quasarank/quasarank/internal/transport/http"
@@ -234,22 +236,11 @@ func assertJSONRPCOnly(t *testing.T, raw string) {
 	}
 }
 
-func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
-	// The in-process stdio command reads layered config; isolate it from the developer's.
-	t.Setenv("LAB_DATA_DIR", t.TempDir())
-	for _, k := range []string{"LAB_CONFIG", "LAB_DATABASE_URL", "LAB_HOST", "LAB_PORT", "LAB_FORMAT", "LAB_BOOTSTRAP_TOKEN"} {
-		t.Setenv(k, "")
-	}
-	pool, dsn := mcptransport.OpenMCPTestDBForTest(t)
-	parityClean(t, pool)
-	t.Cleanup(func() { parityClean(t, pool) })
-	site := parityFixtureSite(t)
-	logger := slog.New(slog.DiscardHandler)
-
-	// One service set on the test DB, shared by the in-memory and HTTP transports.
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
-	ctxSvc := projctx.NewService(pool, projSvc)
-	engine := jobs.NewEngine(pool, nil, jobs.EngineConfig{
+func buildParityRegistry(t *testing.T, bundle *db.Bundle, logger *slog.Logger) (*mcptransport.Registry, *provider.Registry) {
+	t.Helper()
+	projSvc := projects.NewService(bundle.Projects)
+	ctxSvc := projctx.NewService(bundle.Context, projSvc)
+	engine := jobs.NewEngine(bundle.Jobs, nil, jobs.EngineConfig{
 		Concurrency: 2, PollInterval: 25 * time.Millisecond, WatchdogInterval: time.Hour, ScheduleTickInterval: time.Hour,
 	})
 	providerReg, err := provider.NewRegistry(config.DefaultConfig().APISwap, provider.LocalImplementations{})
@@ -258,7 +249,7 @@ func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
 	}
 	cache := filecache.New(t.TempDir())
 	auditSvc := audit.NewService(audit.ServiceOptions{
-		Repo:             postgres.NewAuditRepository(pool),
+		Repo:             bundle.Audits,
 		Projects:         projSvc,
 		JobsEngine:       engine,
 		Cache:            cache,
@@ -291,13 +282,97 @@ func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDefaultRegistry: %v", err)
 	}
+	return reg, providerReg
+}
+
+func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
+	// The in-process stdio command reads layered config; isolate it from the developer's.
+	t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
+	for _, k := range []string{
+		"QUASARANK_CACHE_DIR",
+		"QUASARANK_DATABASE_URL",
+		"QUASARANK_DB_PROVIDER",
+		"QUASARANK_SQLITE_PATH",
+		"QUASARANK_ENV_FILE",
+		"QUASARANK_HOST",
+		"QUASARANK_PORT",
+		"QUASARANK_FORMAT",
+		"QUASARANK_BOOTSTRAP_TOKEN",
+	} {
+		t.Setenv(k, "")
+	}
+
+	backendRuns := map[string]parityRun{}
+	for _, backend := range []string{config.DBProviderPostgres, config.DBProviderSQLite} {
+		t.Run(backend, func(t *testing.T) {
+			backendRuns[backend] = runTransportParityForBackend(t, backend)
+		})
+	}
+
+	if len(backendRuns) == 2 {
+		pgRun := backendRuns[config.DBProviderPostgres]
+		sqRun := backendRuns[config.DBProviderSQLite]
+		if !reflect.DeepEqual(pgRun.Tools, sqRun.Tools) {
+			t.Fatalf("tools/list differs between postgres and sqlite")
+		}
+		if !reflect.DeepEqual(pgRun.Calls, sqRun.Calls) {
+			w, _ := json.MarshalIndent(pgRun.Calls, "", "  ")
+			g, _ := json.MarshalIndent(sqRun.Calls, "", "  ")
+			t.Fatalf("normalized MCP parity scenario differs between postgres and sqlite:\npostgres: %s\nsqlite: %s", w, g)
+		}
+	}
+}
+
+func runTransportParityForBackend(t *testing.T, backend string) parityRun {
+	t.Helper()
+	site := parityFixtureSite(t)
+	logger := slog.New(slog.DiscardHandler)
+
+	var (
+		pool         *pgxpool.Pool
+		stdioArgs    []string
+		inmemReg     *mcptransport.Registry
+		httpReg      *mcptransport.Registry
+		httpProvReg  *provider.Registry
+		resetBetween func()
+	)
+
+	if backend == config.DBProviderPostgres {
+		var dsn string
+		pool, dsn = mcptransport.OpenMCPTestDBForTest(t)
+		parityClean(t, pool)
+		t.Cleanup(func() { parityClean(t, pool) })
+		bundle := &db.Bundle{
+			Provider: config.DBProviderPostgres,
+			Projects: postgres.NewProjectRepository(pool),
+			Claims:   postgres.NewClaimStore(pool),
+			Context:  postgres.NewContextStore(pool),
+			Jobs:     postgres.NewJobsStore(pool),
+			Audits:   postgres.NewAuditRepository(pool),
+			Ping:     pool.Ping,
+			Close:    func() {},
+		}
+		inmemReg, httpProvReg = buildParityRegistry(t, bundle, logger)
+		httpReg = inmemReg
+		stdioArgs = []string{"mcp", "--stdio", "--database-url", dsn}
+		resetBetween = func() { parityClean(t, pool) }
+	} else {
+		inmemBundle, _ := mcptransport.OpenMCPSQLiteBundleForTest(t)
+		httpBundle, _ := mcptransport.OpenMCPSQLiteBundleForTest(t)
+		inmemReg, _ = buildParityRegistry(t, inmemBundle, logger)
+		httpReg, httpProvReg = buildParityRegistry(t, httpBundle, logger)
+		stdioPath := testutil.NewTempSQLitePath(t)
+		stdioArgs = []string{"mcp", "--stdio", "--sqlite-path", stdioPath}
+		resetBetween = func() {}
+	}
+
 	clientInfo := &mcp.Implementation{Name: "parity-client", Version: "1"}
 	runs := map[string]parityRun{}
 
 	// 1. In-memory.
 	{
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		server := mcptransport.NewServer(reg, mcptransport.ServerOptions{
+		server := mcptransport.NewServer(inmemReg, mcptransport.ServerOptions{
 			Version: parityVersion, Source: mcptransport.SourceStdio, BaseURL: "http://127.0.0.1:7810", Logger: logger,
 		})
 		clientT, serverT := mcp.NewInMemoryTransports()
@@ -313,7 +388,7 @@ func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
 		_ = cs.Close()
 		_ = ss.Wait()
 		cancel()
-		parityClean(t, pool)
+		resetBetween()
 	}
 
 	// 2. quasarank mcp --stdio over pipes, through the shared mcptest harness.
@@ -328,7 +403,7 @@ func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
 				AuditNetGuard:      netguard.NewTestClientAllowLoopback(netguard.WithTimeout(10 * time.Second)),
 				LighthouseLookPath: parityNoLighthouse,
 			})
-			cmd.SetArgs([]string{"mcp", "--stdio", "--database-url", dsn})
+			cmd.SetArgs(stdioArgs)
 			return cmd.ExecuteContext(context.Background())
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -348,7 +423,7 @@ func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
 		if errText := stderr.String(); strings.Contains(errText, `"jsonrpc"`) || strings.Contains(errText, "session_id") {
 			t.Fatalf("stdio stderr carries JSON-RPC frames or SDK session logs: %s", errText)
 		}
-		parityClean(t, pool)
+		resetBetween()
 	}
 
 	// 3. Streamable HTTP against a full httpserver.
@@ -356,9 +431,9 @@ func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
 		httpSrv, err := httpserver.New(httpserver.Options{
 			Config:   config.DefaultConfig(),
 			Version:  parityVersion,
-			Registry: providerReg,
+			Registry: httpProvReg,
 			Logger:   logger,
-			MCP:      &httpserver.MCPOptions{Registry: reg},
+			MCP:      &httpserver.MCPOptions{Registry: httpReg},
 		})
 		if err != nil {
 			t.Fatalf("httpserver.New: %v", err)
@@ -420,4 +495,5 @@ func TestTransportParity_InMemoryStdioHTTP(t *testing.T) {
 			}
 		}
 	}
+	return want
 }

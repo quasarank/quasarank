@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/quasarank/quasarank/internal/domain"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -208,9 +207,9 @@ func RunPageReporters(page CrawledPageResult) []DetectedIssue {
 // ToAuditIssue converts one DetectedIssue into an idempotent persisted domain.AuditIssue
 // with deterministic SHA-256 primary key ID.
 func ToAuditIssue(auditID uuid.UUID, iss DetectedIssue) (domain.AuditIssue, error) {
-	cleanURL := postgres.SanitizeNUL(iss.PageURL)
-	cleanType := postgres.SanitizeNUL(iss.IssueType)
-	cleanDedupe := postgres.SanitizeNUL(iss.DedupeKey)
+	cleanURL := domain.SanitizeNUL(iss.PageURL)
+	cleanType := domain.SanitizeNUL(iss.IssueType)
+	cleanDedupe := domain.SanitizeNUL(iss.DedupeKey)
 
 	sev := iss.Severity
 	if !sev.IsValid() {
@@ -223,7 +222,7 @@ func ToAuditIssue(auditID uuid.UUID, iss DetectedIssue) (domain.AuditIssue, erro
 		if err != nil {
 			return domain.AuditIssue{}, fmt.Errorf("audit rules: marshal details for %s: %w", cleanType, err)
 		}
-		detailsJSON = json.RawMessage(postgres.SanitizeNULJSON(raw))
+		detailsJSON = json.RawMessage(domain.SanitizeNULJSON(raw))
 	}
 
 	return domain.AuditIssue{

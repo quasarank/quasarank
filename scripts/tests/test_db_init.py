@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -7,12 +9,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _load import SCRIPTS_DIR
+from _load import SCRIPTS_DIR, load_script
 
 DEV = "postgres://quasarank:pw-for-test@127.0.0.1:7813/quasarank?sslmode=disable"
 TEST = "postgres://quasarank:pw-for-test@127.0.0.1:7813/quasarank_test?sslmode=disable"
+PROVIDER = "QUASARANK_DB_PROVIDER=postgres"
 LEGACY = re.compile(
-    r"^\s*(#\s*)?(export\s+)?(LAB_DATABASE_URL|DATABASE_URL|LAB_TEST_DATABASE_URL)\s*=", re.M)
+    r"^\s*(#\s*)?(export\s+)?(LAB_DB_PROVIDER|LAB_DATABASE_URL|DATABASE_URL|LAB_TEST_DATABASE_URL)\s*=", re.M)
 HEADER = "# --- Storage & Database ---"
 
 FAKE_ADMIN = """#!/usr/bin/env bash
@@ -82,12 +85,17 @@ class DbInitTest(unittest.TestCase):
 
     def _expected_seed(self, app):
         out = []
+        saw_provider = False
         for line in (app / ".env.example").read_text(encoding="utf-8").splitlines():
-            if line == "QUASARANK_DATABASE_URL=":
+            if line == "# QUASARANK_DB_PROVIDER=sqlite":
+                line = PROVIDER
+                saw_provider = True
+            elif line == "QUASARANK_DATABASE_URL=":
                 line = "QUASARANK_DATABASE_URL=" + DEV
             elif line == "# QUASARANK_TEST_DATABASE_URL=":
                 line = "QUASARANK_TEST_DATABASE_URL=" + TEST
             out.append(line)
+        self.assertTrue(saw_provider, ".env.example missing # QUASARANK_DB_PROVIDER=sqlite")
         return out
 
     def test_absent_env_file_is_seeded_from_example(self):
@@ -101,7 +109,7 @@ class DbInitTest(unittest.TestCase):
             self.assertIsNone(LEGACY.search(written))
             self.assertEqual(written.splitlines(), self._expected_seed(app))
 
-    def test_existing_env_file_migrates_legacy_db_keys_in_place(self):
+    def test_existing_env_file_updates_quasarank_db_keys_in_place(self):
         with tempfile.TemporaryDirectory() as tmp:
             app, env = self._setup(tmp)
             keep = [
@@ -110,9 +118,11 @@ class DbInitTest(unittest.TestCase):
                 "export QUASARANK_DATAFORSEO_LOGIN=canary-login-0451", "# a user note",
             ]
             src = [
-                "QUASARANK_DATABASE_URL=" + DEV, "LAB_DATABASE_URL=" + DEV,
-                "DATABASE_URL=" + DEV, "export LAB_TEST_DATABASE_URL=" + TEST,
-                HEADER, "# LAB_TEST_DATABASE_URL=", "# QUASARANK_DB_MAX_CONNS=10", "",
+                HEADER,
+                "# QUASARANK_DB_PROVIDER=sqlite",
+                "export QUASARANK_DATABASE_URL=postgres://old:pw@127.0.0.1:7813/old",
+                "# QUASARANK_TEST_DATABASE_URL=",
+                "# QUASARANK_DB_MAX_CONNS=10", "",
                 "QUASARANK_OPENROUTER_API_KEY=canary-openrouter-0451",
                 "export QUASARANK_DATAFORSEO_LOGIN=canary-login-0451", "# a user note",
             ]
@@ -123,25 +133,35 @@ class DbInitTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
             lines = out.read_text(encoding="utf-8").splitlines()
-            self.assertIsNone(LEGACY.search("\n".join(lines)))
+            prov = [i for i, l in enumerate(lines) if l.startswith("QUASARANK_DB_PROVIDER=")]
             dev = [i for i, l in enumerate(lines) if l.startswith("QUASARANK_DATABASE_URL=")]
             test = [i for i, l in enumerate(lines) if l.startswith("QUASARANK_TEST_DATABASE_URL=")]
+            self.assertEqual(len(prov), 1)
             self.assertEqual(len(dev), 1)
             self.assertEqual(len(test), 1)
+            self.assertEqual(lines[prov[0]], PROVIDER)
             self.assertEqual(lines[dev[0]], "QUASARANK_DATABASE_URL=" + DEV)
             self.assertEqual(lines[test[0]], "QUASARANK_TEST_DATABASE_URL=" + TEST)
+            self.assertEqual(dev[0], prov[0] + 1)
             self.assertEqual(test[0], dev[0] + 1)
-            rest = [l for i, l in enumerate(lines) if i not in (dev[0], test[0])]
+            rest = [l for i, l in enumerate(lines) if i not in (prov[0], dev[0], test[0])]
             self.assertEqual(rest, keep)
             self.assertNotIn("canary-", proc.stdout)
             self.assertNotIn("canary-", proc.stderr)
+            align = load_script("env-align-check")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = align.main(["--example", str(app / ".env.example"), "--env-file", str(out)])
+            self.assertEqual(rc, 0, buf.getvalue())
+            self.assertIn("PASS", buf.getvalue())
 
     def test_duplicate_slots_collapse_to_template_slots(self):
         with tempfile.TemporaryDirectory() as tmp:
             app, env = self._setup(tmp)
             example = (app / ".env.example").read_text(encoding="utf-8")
             Path(env["ENV_FILE"]).write_text(
-                example + "QUASARANK_TEST_DATABASE_URL=postgres://old\n"
+                example + "QUASARANK_DB_PROVIDER=sqlite\n"
+                + "QUASARANK_TEST_DATABASE_URL=postgres://old\n"
                 + "export QUASARANK_DATABASE_URL=postgres://old2\n", encoding="utf-8")
             proc = self._run(app, env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -153,9 +173,9 @@ class DbInitTest(unittest.TestCase):
         test_line = "QUASARANK_TEST_DATABASE_URL=" + TEST
         cases = {
             "header": (HEADER + "\nQUASARANK_PORT=7810\n",
-                       [HEADER, dev_line, test_line, "QUASARANK_PORT=7810"]),
+                       [HEADER, PROVIDER, dev_line, test_line, "QUASARANK_PORT=7810"]),
             "no header": ("QUASARANK_PORT=7810\n",
-                          [HEADER, dev_line, test_line, "", "QUASARANK_PORT=7810"]),
+                          [HEADER, PROVIDER, dev_line, test_line, "", "QUASARANK_PORT=7810"]),
         }
         for name, (src, want) in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
@@ -166,39 +186,68 @@ class DbInitTest(unittest.TestCase):
                 got = Path(env["ENV_FILE"]).read_text(encoding="utf-8").splitlines()
                 self.assertEqual(got, want)
 
-    def test_password_is_reused_from_the_canonical_dsn_first(self):
-        base = "@127.0.0.1:7813/quasarank{}?sslmode=disable\n"
+    def test_password_reuse_inspects_first_active_assignment_only(self):
+        base = "@127.0.0.1:7813/quasarank{}?sslmode=disable"
         cases = {
-            "canonical over legacy": (
-                "LAB_DATABASE_URL=postgres://quasarank:legacy-pw" + base.format("")
-                + "QUASARANK_DATABASE_URL=postgres://quasarank:canonical%2Fpw" + base.format(""),
-                "quasarank:canonical%2Fpw@"),
-            "test key only": (
-                "QUASARANK_TEST_DATABASE_URL=postgres://quasarank:test-pw" + base.format("_test"),
-                "quasarank:test-pw@"),
+            "dev beats test": (
+                ("QUASARANK_TEST_DATABASE_URL=postgres://quasarank:test-pw" + base.format("_test") + "\n"
+                 + "QUASARANK_DATABASE_URL=postgres://quasarank:dev%2Fpw" + base.format("") + "\n").encode("utf-8"),
+                "quasarank:dev%2Fpw@",
+                ("dev%2Fpw", "dev/pw", "test-pw"),
+            ),
+            "first active non-postgres ignores duplicate": (
+                ("QUASARANK_DATABASE_URL=sqlite:///tmp/x\n"
+                 + "QUASARANK_DATABASE_URL=postgres://quasarank:stale-dup" + base.format("") + "\n"
+                 + "QUASARANK_TEST_DATABASE_URL=postgres://quasarank:test-pw" + base.format("_test") + "\n").encode("utf-8"),
+                "quasarank:test-pw@",
+                ("stale-dup", "test-pw"),
+            ),
+            "quoted and inline comment with crlf": (
+                ('QUASARANK_DATABASE_URL="postgres://quasarank:quoted%2Fpw' + base.format("") + '" # comment\r\n').encode("utf-8"),
+                "quasarank:quoted%2Fpw@",
+                ("quoted%2Fpw", "quoted/pw"),
+            ),
+            "single-quoted with inline comment": (
+                ("QUASARANK_DATABASE_URL='postgres://quasarank:single%2Fpw" + base.format("") + "' # comment\n").encode("utf-8"),
+                "quasarank:single%2Fpw@",
+                ("single%2Fpw", "single/pw"),
+            ),
+            "unquoted inline comment": (
+                ("QUASARANK_DATABASE_URL=postgres://quasarank:inline-pw" + base.format("") + " # comment\n").encode("utf-8"),
+                "quasarank:inline-pw@",
+                ("inline-pw",),
+            ),
+            "inline comment only on active dev falls back to test": (
+                ("QUASARANK_DATABASE_URL= # postgres://quasarank:comment-pw" + base.format("") + "\n"
+                 + "QUASARANK_TEST_DATABASE_URL=postgres://quasarank:fallback-pw" + base.format("_test") + "\n").encode("utf-8"),
+                "quasarank:fallback-pw@",
+                ("comment-pw", "fallback-pw"),
+            ),
         }
-        for name, (src, want) in cases.items():
+        for name, (src, want, secrets) in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 app, env = self._setup(tmp)
                 del env["QUASARANK_PG_PASSWORD"]
-                Path(env["ENV_FILE"]).write_text(src, encoding="utf-8")
+                Path(env["ENV_FILE"]).write_bytes(src)
                 proc = self._run(app, env)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 lines = Path(env["ENV_FILE"]).read_text(encoding="utf-8").splitlines()
                 dev = [l for l in lines if l.startswith("QUASARANK_DATABASE_URL=")]
                 self.assertEqual(len(dev), 1)
                 self.assertIn(want, dev[0])
+                if name == "first active non-postgres ignores duplicate":
+                    self.assertNotIn("stale-dup", dev[0])
                 for text in (proc.stdout, proc.stderr):
-                    self.assertNotIn("canonical", text)
-                    self.assertNotIn("test-pw", text)
+                    for secret in secrets:
+                        self.assertNotIn(secret, text)
 
-    def test_bom_prefixed_env_file_is_migrated_without_duplicates(self):
+    def test_bom_prefixed_env_file_is_updated_without_duplicates(self):
         bom = b"\xef\xbb\xbf"
         tail = "# --- Storage & Database ---\n# QUASARANK_DB_MAX_CONNS=10\n"
-        with self.subTest("migrate"), tempfile.TemporaryDirectory() as tmp:
+        with self.subTest("update"), tempfile.TemporaryDirectory() as tmp:
             app, env = self._setup(tmp)
             Path(env["ENV_FILE"]).write_bytes(
-                bom + ("QUASARANK_DATABASE_URL=" + DEV + "\nLAB_DATABASE_URL=" + DEV + "\n" + tail).encode())
+                bom + ("QUASARANK_DATABASE_URL=" + DEV + "\nexport QUASARANK_DATABASE_URL=postgres://old\n" + tail).encode())
             proc = self._run(app, env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             raw = Path(env["ENV_FILE"]).read_bytes()
@@ -208,7 +257,8 @@ class DbInitTest(unittest.TestCase):
                              ["QUASARANK_DATABASE_URL=" + DEV])
             self.assertEqual([l for l in lines if l.startswith("QUASARANK_TEST_DATABASE_URL=")],
                              ["QUASARANK_TEST_DATABASE_URL=" + TEST])
-            self.assertIsNone(LEGACY.search(raw.decode("utf-8")))
+            self.assertEqual([l for l in lines if l.startswith("QUASARANK_DB_PROVIDER=")],
+                             [PROVIDER])
         with self.subTest("password reuse"), tempfile.TemporaryDirectory() as tmp:
             app, env = self._setup(tmp)
             del env["QUASARANK_PG_PASSWORD"]
@@ -233,15 +283,52 @@ class DbInitTest(unittest.TestCase):
             lines = Path(env["ENV_FILE"]).read_text(encoding="utf-8").splitlines()
             idx = [i for i, l in enumerate(lines) if l.rstrip() == HEADER]
             self.assertEqual(len(idx), 1)
-            self.assertTrue(lines[idx[0] + 1].startswith("QUASARANK_DATABASE_URL="))
-            self.assertTrue(lines[idx[0] + 2].startswith("QUASARANK_TEST_DATABASE_URL="))
+            self.assertEqual(lines[idx[0] + 1], PROVIDER)
+            self.assertTrue(lines[idx[0] + 2].startswith("QUASARANK_DATABASE_URL="))
+            self.assertTrue(lines[idx[0] + 3].startswith("QUASARANK_TEST_DATABASE_URL="))
+
+    def test_ignores_legacy_lab_pg_and_lab_dsn_vars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, env = self._setup(tmp)
+            del env["QUASARANK_PG_PASSWORD"]
+            env.update(
+                LAB_PG_ROLE="badrole",
+                LAB_PG_HOST="10.0.0.1",
+                LAB_PG_PORT="9999",
+                LAB_PG_PASSWORD="legacy-pw",
+            )
+            out = Path(env["ENV_FILE"])
+            out.write_text(
+                "LAB_DATABASE_URL=postgres://quasarank:legacy-dsn-pw@127.0.0.1:7813/quasarank?sslmode=disable\n",
+                encoding="utf-8",
+            )
+            proc = self._run(app, env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Provisioned PostgreSQL role 'quasarank'", proc.stdout)
+            self.assertNotIn("badrole", proc.stdout + proc.stderr)
+            lines = out.read_text(encoding="utf-8").splitlines()
+            dev = [l for l in lines if l.startswith("QUASARANK_DATABASE_URL=")]
+            test = [l for l in lines if l.startswith("QUASARANK_TEST_DATABASE_URL=")]
+            self.assertEqual(len(dev), 1)
+            self.assertEqual(len(test), 1)
+            self.assertRegex(
+                dev[0],
+                r"^QUASARANK_DATABASE_URL=postgres://quasarank:[0-9a-f]{32}@127\.0\.0\.1:7813/quasarank\?sslmode=disable$",
+            )
+            self.assertRegex(
+                test[0],
+                r"^QUASARANK_TEST_DATABASE_URL=postgres://quasarank:[0-9a-f]{32}@127\.0\.0\.1:7813/quasarank_test\?sslmode=disable$",
+            )
+            for forbidden in ("legacy-pw", "legacy-dsn-pw", "badrole", "10.0.0.1", ":9999"):
+                self.assertNotIn(forbidden, dev[0])
+                self.assertNotIn(forbidden, test[0])
 
     def test_missing_example_fails_before_provisioning(self):
         with tempfile.TemporaryDirectory() as tmp:
             app, env = self._setup(tmp)
             (app / ".env.example").unlink()
             proc = self._run(app, env)
-            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 1)
             self.assertIn(".env.example", proc.stderr)
             self.assertFalse(Path(env["FAKE_LOG"]).exists())
 

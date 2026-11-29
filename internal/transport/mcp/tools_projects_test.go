@@ -17,6 +17,8 @@ import (
 
 	projctx "github.com/quasarank/quasarank/internal/app/context"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/config"
+	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const projectToolsBaseURL = "http://127.0.0.1:7810"
@@ -32,9 +34,25 @@ type projectToolsFixture struct {
 
 func newProjectToolsFixture(t *testing.T) *projectToolsFixture {
 	t.Helper()
-	pool := openMCPTestPool(t)
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
-	ctxSvc := projctx.NewService(pool, projSvc)
+	return newProjectToolsFixtureWithBackend(t, config.DBProviderPostgres)
+}
+
+func newProjectToolsFixtureWithBackend(t *testing.T, backend string) *projectToolsFixture {
+	t.Helper()
+	var (
+		pool    *pgxpool.Pool
+		projSvc *projects.Service
+		ctxSvc  *projctx.Service
+	)
+	if backend == config.DBProviderSQLite {
+		bundle, _ := openMCPSQLiteBundle(t)
+		projSvc = projects.NewService(bundle.Projects)
+		ctxSvc = projctx.NewService(bundle.Context, projSvc)
+	} else {
+		pool = openMCPTestPool(t)
+		projSvc = projects.NewService(postgres.NewProjectRepository(pool))
+		ctxSvc = projctx.NewService(postgres.NewContextStore(pool), projSvc)
+	}
 	logs := &bytes.Buffer{}
 	reg, err := NewRegistry(RegistryOptions{Logger: newCapturingLogger(logs)},
 		ProjectTools(ProjectToolDeps{Projects: projSvc, Context: ctxSvc})...)
@@ -44,9 +62,12 @@ func newProjectToolsFixture(t *testing.T) *projectToolsFixture {
 	return &projectToolsFixture{pool: pool, projects: projSvc, context: ctxSvc, reg: reg, logs: logs}
 }
 
-// cleanupProject deletes a project row (and its cascaded context) at test end.
+// cleanupProject deletes a project row (and its cascaded context) at test end on PostgreSQL.
 func (f *projectToolsFixture) cleanupProject(t *testing.T, id string) {
 	t.Helper()
+	if f.pool == nil {
+		return
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -199,7 +220,15 @@ func TestProjectTools_DefinitionsListWithNilServices(t *testing.T) {
 }
 
 func TestProjectTools_ListAndCreate_WireShapeAndText(t *testing.T) {
-	f := newProjectToolsFixture(t)
+	for _, backend := range []string{config.DBProviderPostgres, config.DBProviderSQLite} {
+		t.Run(backend, func(t *testing.T) {
+			runProjectToolsListAndCreateTest(t, backend)
+		})
+	}
+}
+
+func runProjectToolsListAndCreateTest(t *testing.T, backend string) {
+	f := newProjectToolsFixtureWithBackend(t, backend)
 	ctx := mcpCallerCtx()
 
 	out := f.invokeOK(t, ctx, "create_project",
@@ -360,7 +389,15 @@ func tenOpBatch(seedLogID string) string {
 }
 
 func TestProjectTools_GetAndUpdateContext_OpTranslationAuthorAndDigest(t *testing.T) {
-	f := newProjectToolsFixture(t)
+	for _, backend := range []string{config.DBProviderPostgres, config.DBProviderSQLite} {
+		t.Run(backend, func(t *testing.T) {
+			runProjectToolsGetAndUpdateContextTest(t, backend)
+		})
+	}
+}
+
+func runProjectToolsGetAndUpdateContextTest(t *testing.T, backend string) {
+	f := newProjectToolsFixtureWithBackend(t, backend)
 	p := createMCPTestProject(t, f.pool, f.projects, "ctx-tools")
 	pid := p.ID.String()
 	ctx := mcpCallerCtx()

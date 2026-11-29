@@ -3,6 +3,7 @@ package domain_test
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"testing"
 
@@ -27,6 +28,7 @@ func TestErrorStatusAndCode_AndCLIExitCode(t *testing.T) {
 		{fmt.Errorf("ssrf: %w", domain.ErrBlockedTarget), 422, "TARGET_BLOCKED", 3},
 		{fmt.Errorf("exhausted: %w", domain.ErrStepRetriesExhausted), 409, "STEP_RETRIES_EXHAUSTED", 1},
 		{fmt.Errorf("uncertain: %w", domain.ErrPaidStepUncertain), 409, "PAID_STEP_UNCERTAIN", 1},
+		{fmt.Errorf("wrap: %w", domain.ErrDatabase), http.StatusInternalServerError, "INTERNAL_ERROR", 1},
 		{errors.New("boom"), 500, "INTERNAL_ERROR", 1},
 	}
 	for _, tc := range cases {

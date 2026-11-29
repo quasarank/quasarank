@@ -12,11 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/quasarank/quasarank/internal/domain"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 var (
@@ -25,10 +22,10 @@ var (
 	errJobCancelled    = errors.New("jobs: cancellation requested")
 )
 
-// Engine runs durable PostgreSQL-backed background jobs, lease heartbeats,
-// advisory-locked stale lease recovery, and misfire-coalescing schedule ticks.
+// Engine runs durable background jobs, lease heartbeats, locked stale lease
+// recovery, and misfire-coalescing schedule ticks backed by a Store.
 type Engine struct {
-	pool   *pgxpool.Pool
+	store  Store
 	broker EventPublisher
 	cfg    EngineConfig
 
@@ -49,7 +46,7 @@ type Engine struct {
 }
 
 // NewEngine constructs an Engine with canonical defaults for any omitted EngineConfig fields.
-func NewEngine(pool *pgxpool.Pool, broker EventPublisher, cfg EngineConfig) *Engine {
+func NewEngine(store Store, broker EventPublisher, cfg EngineConfig) *Engine {
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
@@ -84,13 +81,13 @@ func NewEngine(pool *pgxpool.Pool, broker EventPublisher, cfg EngineConfig) *Eng
 	if cfg.MisfireGraceWindow <= 0 {
 		cfg.MisfireGraceWindow = DefaultMisfireGraceWindow
 	}
-	cfg.LeaseOwner = strings.TrimSpace(postgres.SanitizeNUL(cfg.LeaseOwner))
+	cfg.LeaseOwner = strings.TrimSpace(domain.SanitizeNUL(cfg.LeaseOwner))
 	if cfg.LeaseOwner == "" {
 		cfg.LeaseOwner = fmt.Sprintf("lab-%d-%s", os.Getpid(), uuid.NewString()[:8])
 	}
 
 	return &Engine{
-		pool:     pool,
+		store:    store,
 		broker:   broker,
 		cfg:      cfg,
 		handlers: make(map[string]Handler),
@@ -103,7 +100,7 @@ func (e *Engine) Register(h Handler) error {
 	if h == nil {
 		return fmt.Errorf("%w: handler must not be nil", domain.ErrValidation)
 	}
-	jobType := strings.TrimSpace(postgres.SanitizeNUL(h.Type()))
+	jobType := strings.TrimSpace(domain.SanitizeNUL(h.Type()))
 	if n := utf8.RuneCountInString(jobType); n < 1 || n > 80 {
 		return fmt.Errorf("%w: handler job type must be 1..80 characters", domain.ErrValidation)
 	}
@@ -119,7 +116,7 @@ func (e *Engine) Register(h Handler) error {
 
 // Enqueue inserts a new queued job row, publishes job.updated, and wakes idle workers.
 func (e *Engine) Enqueue(ctx context.Context, req EnqueueRequest) (Job, error) {
-	jobType := strings.TrimSpace(postgres.SanitizeNUL(req.JobType))
+	jobType := strings.TrimSpace(domain.SanitizeNUL(req.JobType))
 	if n := utf8.RuneCountInString(jobType); n < 1 || n > 80 {
 		return Job{}, fmt.Errorf("%w: job_type must be 1..80 characters", domain.ErrValidation)
 	}
@@ -146,18 +143,19 @@ func (e *Engine) Enqueue(ctx context.Context, req EnqueueRequest) (Job, error) {
 	}
 
 	now := e.now()
-	id := uuid.New()
-	job, err := scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-		INSERT INTO public.jobs (
-			id, project_id, schedule_id, job_type, status, priority,
-			payload_json, max_attempts, next_poll_at, created_at, updated_at
-		)
-		VALUES ($1, $2, $3, $4, 'queued', $5, $6::jsonb, $7, $8, $9, $9)
-		RETURNING %s
-	`, jobSelectCols),
-		id, req.ProjectID, req.ScheduleID, jobType, int16(req.Priority),
-		string(payload), maxAttempts, nextPollAt, now,
-	))
+	job, err := e.store.EnqueueJob(ctx, Job{
+		ID:          uuid.New(),
+		ProjectID:   req.ProjectID,
+		ScheduleID:  req.ScheduleID,
+		JobType:     jobType,
+		Status:      StatusQueued,
+		Priority:    req.Priority,
+		PayloadJSON: payload,
+		MaxAttempts: maxAttempts,
+		NextPollAt:  nextPollAt,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
 	if err != nil {
 		return Job{}, err
 	}
@@ -170,72 +168,23 @@ func (e *Engine) Enqueue(ctx context.Context, req EnqueueRequest) (Job, error) {
 // Cancel cancels a queued or sleeping job immediately, marks cancel_requested_at on a
 // running or finalizing job for cooperative cancellation, and rejects terminal jobs with ErrConflict.
 func (e *Engine) Cancel(ctx context.Context, jobID uuid.UUID) (Job, error) {
-	tx, err := e.pool.Begin(ctx)
-	if err != nil {
-		return Job{}, fmt.Errorf("jobs: begin cancel tx: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	cur, err := scanJob(tx.QueryRow(ctx, fmt.Sprintf(
-		"SELECT %s FROM public.jobs WHERE id = $1 FOR UPDATE",
-		jobSelectCols,
-	), jobID))
+	updated, completedEvent, err := e.store.CancelJob(ctx, jobID, e.now())
 	if err != nil {
 		return Job{}, err
 	}
 
-	if cur.Status.IsTerminal() {
-		return Job{}, fmt.Errorf("%w: cannot cancel terminal job in status %q", domain.ErrConflict, cur.Status)
+	if completedEvent {
+		e.emit(EventJobCompleted, updated)
+	} else {
+		e.emit(EventJobUpdated, updated)
 	}
-
-	now := e.now()
-	var updated Job
-	var eventName string
-
-	switch cur.Status {
-	case StatusQueued, StatusSleeping:
-		updated, err = scanJob(tx.QueryRow(ctx, fmt.Sprintf(`
-			UPDATE public.jobs
-			SET status = 'cancelled',
-			    cancel_requested_at = COALESCE(cancel_requested_at, $2),
-			    next_poll_at = NULL,
-			    finished_at = $2,
-			    updated_at = $2
-			WHERE id = $1
-			RETURNING %s
-		`, jobSelectCols), jobID, now))
-		eventName = EventJobCompleted
-	case StatusRunning, StatusFinalizing:
-		updated, err = scanJob(tx.QueryRow(ctx, fmt.Sprintf(`
-			UPDATE public.jobs
-			SET cancel_requested_at = COALESCE(cancel_requested_at, $2),
-			    updated_at = $2
-			WHERE id = $1
-			RETURNING %s
-		`, jobSelectCols), jobID, now))
-		eventName = EventJobUpdated
-	default:
-		return Job{}, fmt.Errorf("%w: cannot cancel job in status %q", domain.ErrConflict, cur.Status)
-	}
-	if err != nil {
-		return Job{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return Job{}, fmt.Errorf("jobs: commit cancel tx: %w", err)
-	}
-
-	e.emit(eventName, updated)
 	return updated, nil
 }
 
 // Retry clones a terminal failed or cancelled job as a fresh queued job.
 // Non-terminal or completed/partial jobs are rejected with domain.ErrConflict.
 func (e *Engine) Retry(ctx context.Context, jobID uuid.UUID) (Job, error) {
-	orig, err := scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(
-		"SELECT %s FROM public.jobs WHERE id = $1",
-		jobSelectCols,
-	), jobID))
+	orig, err := e.store.GetJob(ctx, jobID)
 	if err != nil {
 		return Job{}, err
 	}
@@ -257,65 +206,9 @@ func (e *Engine) Retry(ctx context.Context, jobID uuid.UUID) (Job, error) {
 // TriggerSchedule immediately enqueues 1 job for scheduleID if no active job for that
 // schedule is currently in flight; otherwise returns domain.ErrConflict.
 func (e *Engine) TriggerSchedule(ctx context.Context, scheduleID uuid.UUID) (Job, error) {
-	tx, err := e.pool.Begin(ctx)
-	if err != nil {
-		return Job{}, fmt.Errorf("jobs: begin trigger schedule tx: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	sched, err := scanSchedule(tx.QueryRow(ctx, fmt.Sprintf(
-		"SELECT %s FROM public.schedules WHERE id = $1 FOR UPDATE",
-		scheduleSelectCols,
-	), scheduleID))
+	job, err := e.store.TriggerSchedule(ctx, scheduleID, e.now(), defaultJobMaxAttempts)
 	if err != nil {
 		return Job{}, err
-	}
-
-	var hasActive bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM public.jobs
-			WHERE schedule_id = $1
-			  AND status IN ('queued', 'running', 'sleeping', 'finalizing')
-		)
-	`, scheduleID).Scan(&hasActive); err != nil {
-		return Job{}, mapPGError(err)
-	}
-	if hasActive {
-		return Job{}, fmt.Errorf("%w: schedule already has an active job in flight", domain.ErrConflict)
-	}
-
-	now := e.now()
-	newJobID := uuid.New()
-	job, err := scanJob(tx.QueryRow(ctx, fmt.Sprintf(`
-		INSERT INTO public.jobs (
-			id, project_id, schedule_id, job_type, status, priority,
-			payload_json, max_attempts, created_at, updated_at
-		)
-		VALUES ($1, $2, $3, $4, 'queued', 0, $5::jsonb, $6, $7, $7)
-		RETURNING %s
-	`, jobSelectCols),
-		newJobID, sched.ProjectID, sched.ID, sched.JobType,
-		string(sched.PayloadJSON), defaultJobMaxAttempts, now,
-	))
-	if err != nil {
-		return Job{}, err
-	}
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE public.schedules
-		SET last_run_at = $2,
-		    last_job_id = $3,
-		    last_skip_reason = NULL,
-		    updated_at = $2
-		WHERE id = $1
-	`, sched.ID, now, job.ID); err != nil {
-		return Job{}, mapPGError(err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return Job{}, fmt.Errorf("jobs: commit trigger schedule tx: %w", err)
 	}
 
 	e.emit(EventJobUpdated, job)
@@ -428,75 +321,15 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	return waitErr
 }
 
-// RunWatchdogOnce acquires the session advisory lock AdvisoryLockWatchdog on a pinned
-// connection, reclaims stale leases (lease_expires_at < now), emits SSE events, and
-// guarantees pg_advisory_unlock via context.WithoutCancel before returning the conn.
+// RunWatchdogOnce acquires the store's watchdog coordination lock, reclaims stale leases
+// (lease_expires_at < now), emits SSE events, and wakes workers if any job was requeued.
 func (e *Engine) RunWatchdogOnce(ctx context.Context) (WatchdogReport, error) {
-	conn, err := e.pool.Acquire(ctx)
+	reclaimed, lockAcquired, err := e.store.ReconcileStaleLeases(ctx, e.now())
 	if err != nil {
-		return WatchdogReport{}, fmt.Errorf("jobs: acquire watchdog conn: %w", err)
+		return WatchdogReport{LockAcquired: lockAcquired}, err
 	}
-	defer conn.Release()
-
-	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, AdvisoryLockWatchdog).Scan(&locked); err != nil {
-		return WatchdogReport{}, fmt.Errorf("jobs: try watchdog advisory lock: %w", err)
-	}
-	if !locked {
+	if !lockAcquired {
 		return WatchdogReport{LockAcquired: false}, nil
-	}
-	defer releaseAdvisoryLock(ctx, conn, AdvisoryLockWatchdog)
-
-	now := e.now()
-	rows, err := conn.Query(ctx, fmt.Sprintf(`
-		UPDATE public.jobs
-		SET status = CASE
-				WHEN cancel_requested_at IS NOT NULL THEN 'cancelled'
-				WHEN attempt_count >= max_attempts THEN 'failed'
-				ELSE 'queued'
-			END,
-			error_code = CASE
-				WHEN cancel_requested_at IS NOT NULL THEN NULL::text
-				WHEN attempt_count >= max_attempts THEN 'LEASE_EXPIRED'
-				ELSE error_code
-			END,
-			error_message = CASE
-				WHEN cancel_requested_at IS NOT NULL THEN NULL::text
-				WHEN attempt_count >= max_attempts THEN 'worker lease expired after max attempts'
-				ELSE 'reclaimed after stale worker lease'
-			END,
-			lease_owner = NULL,
-			lease_expires_at = NULL,
-			next_poll_at = CASE
-				WHEN cancel_requested_at IS NULL AND attempt_count < max_attempts THEN $1::timestamptz
-				ELSE NULL::timestamptz
-			END,
-			finished_at = CASE
-				WHEN cancel_requested_at IS NOT NULL OR attempt_count >= max_attempts THEN $1::timestamptz
-				ELSE NULL::timestamptz
-			END,
-			updated_at = $1::timestamptz
-		WHERE status IN ('running', 'finalizing')
-		  AND lease_expires_at < $1::timestamptz
-		RETURNING %s
-	`, jobSelectCols), now)
-	if err != nil {
-		return WatchdogReport{LockAcquired: true}, mapPGError(err)
-	}
-
-	reclaimed := make([]Job, 0)
-	for rows.Next() {
-		j, scanErr := scanJob(rows)
-		if scanErr != nil {
-			rows.Close()
-			return WatchdogReport{LockAcquired: true}, scanErr
-		}
-		reclaimed = append(reclaimed, j)
-	}
-	rowsErr := rows.Err()
-	rows.Close()
-	if rowsErr != nil {
-		return WatchdogReport{LockAcquired: true}, mapPGError(rowsErr)
 	}
 
 	report := WatchdogReport{
@@ -527,152 +360,19 @@ func (e *Engine) RunWatchdogOnce(ctx context.Context) (WatchdogReport, error) {
 	return report, nil
 }
 
-// RunSchedulerTickOnce acquires AdvisoryLockScheduler on a pinned connection, processes
+// RunSchedulerTickOnce acquires the store's scheduler coordination lock, processes
 // all due enabled schedules with desktop sleep misfire coalescing and active-job fencing,
-// and guarantees pg_advisory_unlock via context.WithoutCancel before returning the conn.
+// emits job.updated events, and wakes idle workers.
 func (e *Engine) RunSchedulerTickOnce(ctx context.Context) (SchedulerTickReport, error) {
-	conn, err := e.pool.Acquire(ctx)
+	enqueuedJobs, report, err := e.store.RunSchedulerTick(
+		ctx,
+		e.now(),
+		e.cfg.MisfireGraceWindow,
+		defaultJobMaxAttempts,
+		computeNextFutureRun,
+	)
 	if err != nil {
-		return SchedulerTickReport{}, fmt.Errorf("jobs: acquire scheduler conn: %w", err)
-	}
-	defer conn.Release()
-
-	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, AdvisoryLockScheduler).Scan(&locked); err != nil {
-		return SchedulerTickReport{}, fmt.Errorf("jobs: try scheduler advisory lock: %w", err)
-	}
-	if !locked {
-		return SchedulerTickReport{LockAcquired: false}, nil
-	}
-	defer releaseAdvisoryLock(ctx, conn, AdvisoryLockScheduler)
-
-	now := e.now()
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return SchedulerTickReport{LockAcquired: true}, fmt.Errorf("jobs: begin scheduler tick tx: %w", err)
-	}
-	// Roll back with a detached timeout context so a cancelled ctx cannot leave
-	// the pinned connection in an aborted transaction before pg_advisory_unlock runs.
-	defer func() {
-		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), advisoryUnlockTimeout)
-		defer cancel()
-		_ = tx.Rollback(rbCtx)
-	}()
-
-	rows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT %s
-		FROM public.schedules
-		WHERE enabled = TRUE
-		  AND next_run_at <= $1
-		ORDER BY next_run_at ASC, id ASC
-		FOR UPDATE
-	`, scheduleSelectCols), now)
-	if err != nil {
-		return SchedulerTickReport{LockAcquired: true}, mapPGError(err)
-	}
-
-	due := make([]Schedule, 0)
-	for rows.Next() {
-		s, scanErr := scanSchedule(rows)
-		if scanErr != nil {
-			rows.Close()
-			return SchedulerTickReport{LockAcquired: true}, scanErr
-		}
-		due = append(due, s)
-	}
-	rowsErr := rows.Err()
-	rows.Close()
-	if rowsErr != nil {
-		return SchedulerTickReport{LockAcquired: true}, mapPGError(rowsErr)
-	}
-
-	report := SchedulerTickReport{
-		LockAcquired: true,
-		SchedulesDue: len(due),
-	}
-	enqueuedJobs := make([]Job, 0, len(due))
-
-	for _, s := range due {
-		nextFutureRun, calcErr := computeNextFutureRun(s, now)
-		if calcErr != nil {
-			return SchedulerTickReport{LockAcquired: true}, fmt.Errorf("jobs: schedule %s (%s): %w", s.ID, s.Name, calcErr)
-		}
-
-		// Misfire policy 'skip' drops runs older than MisfireGraceWindow.
-		if s.MisfirePolicy == MisfirePolicySkip && now.Sub(s.NextRunAt) > e.cfg.MisfireGraceWindow {
-			if _, err := tx.Exec(ctx, `
-				UPDATE public.schedules
-				SET next_run_at = $2,
-				    last_skip_reason = 'misfire_skipped',
-				    updated_at = $3
-				WHERE id = $1
-			`, s.ID, nextFutureRun.UTC(), now); err != nil {
-				return SchedulerTickReport{LockAcquired: true}, mapPGError(err)
-			}
-			report.Skipped++
-			continue
-		}
-
-		var hasActive bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1
-				FROM public.jobs
-				WHERE schedule_id = $1
-				  AND status IN ('queued', 'running', 'sleeping', 'finalizing')
-			)
-		`, s.ID).Scan(&hasActive); err != nil {
-			return SchedulerTickReport{LockAcquired: true}, mapPGError(err)
-		}
-
-		if hasActive {
-			if _, err := tx.Exec(ctx, `
-				UPDATE public.schedules
-				SET next_run_at = $2,
-				    last_skip_reason = 'active_job_in_flight',
-				    updated_at = $3
-				WHERE id = $1
-			`, s.ID, nextFutureRun.UTC(), now); err != nil {
-				return SchedulerTickReport{LockAcquired: true}, mapPGError(err)
-			}
-			report.Skipped++
-			continue
-		}
-
-		newJobID := uuid.New()
-		newJob, err := scanJob(tx.QueryRow(ctx, fmt.Sprintf(`
-			INSERT INTO public.jobs (
-				id, project_id, schedule_id, job_type, status, priority,
-				payload_json, max_attempts, created_at, updated_at
-			)
-			VALUES ($1, $2, $3, $4, 'queued', 0, $5::jsonb, $6, $7, $7)
-			RETURNING %s
-		`, jobSelectCols),
-			newJobID, s.ProjectID, s.ID, s.JobType,
-			string(s.PayloadJSON), defaultJobMaxAttempts, now,
-		))
-		if err != nil {
-			return SchedulerTickReport{LockAcquired: true}, err
-		}
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE public.schedules
-			SET last_run_at = $2,
-			    last_job_id = $3,
-			    last_skip_reason = NULL,
-			    next_run_at = $4,
-			    updated_at = $2
-			WHERE id = $1
-		`, s.ID, now, newJob.ID, nextFutureRun.UTC()); err != nil {
-			return SchedulerTickReport{LockAcquired: true}, mapPGError(err)
-		}
-
-		enqueuedJobs = append(enqueuedJobs, newJob)
-		report.Enqueued++
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return SchedulerTickReport{LockAcquired: true}, fmt.Errorf("jobs: commit scheduler tick tx: %w", err)
+		return report, err
 	}
 
 	for _, j := range enqueuedJobs {
@@ -851,54 +551,13 @@ func (e *Engine) claimNextJob(ctx context.Context) (Job, bool, error) {
 	now := e.now()
 	leaseExpiresAt := now.Add(e.cfg.LeaseTTL)
 
-	job, err := scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-		WITH candidate AS (
-			SELECT id
-			FROM public.jobs
-			WHERE job_type = ANY($3)
-			  AND (
-				(status = 'queued'   AND (next_poll_at IS NULL OR next_poll_at <= $4))
-				OR (status = 'sleeping' AND next_poll_at <= $4)
-			  )
-			ORDER BY priority DESC, created_at ASC, id ASC
-			FOR UPDATE SKIP LOCKED
-			LIMIT 1
-		)
-		UPDATE public.jobs j
-		SET status           = 'running',
-		    lease_owner      = $1,
-		    lease_expires_at = $2,
-		    attempt_count    = CASE WHEN j.status = 'queued' THEN j.attempt_count + 1 ELSE j.attempt_count END,
-		    started_at       = COALESCE(j.started_at, $4),
-		    updated_at       = $4
-		FROM candidate
-		WHERE j.id = candidate.id
-		RETURNING %s
-	`, qualifiedJobSelectCols("j")), e.cfg.LeaseOwner, leaseExpiresAt, types, now))
-	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			return Job{}, false, nil
-		}
+	job, claimed, err := e.store.ClaimNextJob(ctx, e.cfg.LeaseOwner, types, now, leaseExpiresAt)
+	if err != nil || !claimed {
 		return Job{}, false, err
 	}
 
 	e.emit(EventJobUpdated, job)
 	return job, true, nil
-}
-
-func qualifiedJobSelectCols(alias string) string {
-	cols := []string{
-		"id", "project_id", "schedule_id", "job_type", "status", "priority",
-		"payload_json", "checkpoint_json", "progress_json", "result_summary_json",
-		"error_code", "error_message", "lease_owner", "lease_expires_at",
-		"next_poll_at", "attempt_count", "max_attempts", "cancel_requested_at",
-		"started_at", "finished_at", "created_at", "updated_at",
-	}
-	qualified := make([]string, len(cols))
-	for i, c := range cols {
-		qualified[i] = alias + "." + c
-	}
-	return strings.Join(qualified, ", ")
 }
 
 func (e *Engine) executeClaimedJob(execRootCtx context.Context, job Job) {
@@ -920,7 +579,7 @@ func (e *Engine) executeClaimedJob(execRootCtx context.Context, job Job) {
 	hbDone := make(chan struct{})
 	go e.heartbeatLoop(jobCtx, jobCancel, job.ID, leaseDeadline, hbStop, hbDone)
 
-	exec := newExecution(e.pool, job, e.cfg.LeaseOwner, e.broker, e.now)
+	exec := newExecution(e.store, job, e.cfg.LeaseOwner, e.broker, e.now)
 	outcome, runErr := invokeHandlerSafely(jobCtx, handler, exec)
 
 	close(hbStop)
@@ -935,8 +594,8 @@ func (e *Engine) executeClaimedJob(execRootCtx context.Context, job Job) {
 		return
 	}
 	if errors.Is(cause, errShutdownRelease) && runErr != nil {
-		// Leave the lease owned by e.cfg.LeaseOwner so Shutdown's final cleanup SQL
-		// releases it immediately with GREATEST(attempt_count - 1, 0) (or cancels if requested).
+		// Leave the lease owned by e.cfg.LeaseOwner so Shutdown's final cleanup query
+		// releases it immediately with decremented attempt_count (or cancels if requested).
 		return
 	}
 	if errors.Is(cause, errJobCancelled) {
@@ -999,19 +658,10 @@ func (e *Engine) heartbeatLoop(
 			hbCtx, cancel := context.WithTimeout(context.Background(), detachedPersistTimeout)
 			now := e.now()
 			leaseUntil := now.Add(e.cfg.LeaseTTL)
-			var cancelRequestedAt *time.Time
-			err := e.pool.QueryRow(hbCtx, `
-				UPDATE public.jobs
-				SET lease_expires_at = $3,
-				    updated_at = $4
-				WHERE id = $1
-				  AND lease_owner = $2
-				  AND status IN ('running', 'finalizing')
-				RETURNING cancel_requested_at
-			`, jobID, e.cfg.LeaseOwner, leaseUntil, now).Scan(&cancelRequestedAt)
+			cancelRequestedAt, owned, err := e.store.HeartbeatJob(hbCtx, jobID, e.cfg.LeaseOwner, leaseUntil, now)
 			cancel()
 
-			if errors.Is(err, pgx.ErrNoRows) {
+			if err == nil && !owned {
 				jobCancel(errLeaseLost)
 				return
 			}
@@ -1046,24 +696,8 @@ func (e *Engine) persistTerminalSuccess(job Job, outcome Outcome) {
 	ctx, cancel := context.WithTimeout(context.Background(), detachedPersistTimeout)
 	defer cancel()
 
-	now := e.now()
-	updated, err := scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-		UPDATE public.jobs
-		SET status = $1,
-		    result_summary_json = $2::jsonb,
-		    error_code = NULL,
-		    error_message = NULL,
-		    lease_owner = NULL,
-		    lease_expires_at = NULL,
-		    next_poll_at = NULL,
-		    finished_at = $3,
-		    updated_at = $3
-		WHERE id = $4
-		  AND lease_owner = $5
-		  AND status IN ('running', 'finalizing')
-		RETURNING %s
-	`, jobSelectCols), string(outcome.Status), summaryArg, now, job.ID, e.cfg.LeaseOwner))
-	if err != nil {
+	updated, ok, err := e.store.PersistTerminalSuccess(ctx, job.ID, e.cfg.LeaseOwner, outcome.Status, summaryArg, e.now())
+	if err != nil || !ok {
 		return
 	}
 
@@ -1074,21 +708,8 @@ func (e *Engine) persistSleeping(job Job, nextPollAt time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), detachedPersistTimeout)
 	defer cancel()
 
-	now := e.now()
-	updated, err := scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-		UPDATE public.jobs
-		SET status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'sleeping' END,
-		    lease_owner = NULL,
-		    lease_expires_at = NULL,
-		    next_poll_at = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL::timestamptz ELSE $1::timestamptz END,
-		    finished_at = CASE WHEN cancel_requested_at IS NOT NULL THEN $2::timestamptz ELSE NULL::timestamptz END,
-		    updated_at = $2::timestamptz
-		WHERE id = $3
-		  AND lease_owner = $4
-		  AND status IN ('running', 'finalizing')
-		RETURNING %s
-	`, jobSelectCols), nextPollAt, now, job.ID, e.cfg.LeaseOwner))
-	if err != nil {
+	updated, ok, err := e.store.PersistSleeping(ctx, job.ID, e.cfg.LeaseOwner, nextPollAt, e.now())
+	if err != nil || !ok {
 		return
 	}
 
@@ -1103,21 +724,8 @@ func (e *Engine) persistCancelled(jobID uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.Background(), detachedPersistTimeout)
 	defer cancel()
 
-	now := e.now()
-	updated, err := scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-		UPDATE public.jobs
-		SET status = 'cancelled',
-		    lease_owner = NULL,
-		    lease_expires_at = NULL,
-		    next_poll_at = NULL,
-		    finished_at = $1::timestamptz,
-		    updated_at = $1::timestamptz
-		WHERE id = $2
-		  AND lease_owner = $3
-		  AND status IN ('running', 'finalizing')
-		RETURNING %s
-	`, jobSelectCols), now, jobID, e.cfg.LeaseOwner))
-	if err != nil {
+	updated, ok, err := e.store.PersistCancelled(ctx, jobID, e.cfg.LeaseOwner, e.now())
+	if err != nil || !ok {
 		return
 	}
 
@@ -1130,65 +738,27 @@ func (e *Engine) persistFailure(job Job, runErr error) {
 
 	now := e.now()
 	_, errCode := domain.ErrorStatusAndCode(runErr)
-	errMsg := postgres.SanitizeNUL(runErr.Error())
+	errMsg := domain.SanitizeNUL(runErr.Error())
 	preserveFailure := errors.Is(runErr, domain.ErrPaidStepUncertain) || errors.Is(runErr, domain.ErrStepRetriesExhausted)
-	retryable := isRetryableError(runErr)
+	retryable := isRetryableError(runErr) && job.AttemptCount < job.MaxAttempts
 
-	var updated Job
-	var err error
-
-	if preserveFailure {
-		updated, err = scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-			UPDATE public.jobs
-			SET status = 'failed',
-			    error_code = $1::text,
-			    error_message = $2::text,
-			    lease_owner = NULL,
-			    lease_expires_at = NULL,
-			    next_poll_at = NULL,
-			    finished_at = $3::timestamptz,
-			    updated_at = $3::timestamptz
-			WHERE id = $4
-			  AND lease_owner = $5
-			  AND status IN ('running', 'finalizing')
-			RETURNING %s
-		`, jobSelectCols), errCode, errMsg, now, job.ID, e.cfg.LeaseOwner))
-	} else if retryable && job.AttemptCount < job.MaxAttempts {
-		backoff := retryBackoff(job.AttemptCount)
-		nextPollAt := now.Add(backoff)
-		updated, err = scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-			UPDATE public.jobs
-			SET status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'queued' END,
-			    error_code = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL::text ELSE $1::text END,
-			    error_message = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL::text ELSE $2::text END,
-			    lease_owner = NULL,
-			    lease_expires_at = NULL,
-			    next_poll_at = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL::timestamptz ELSE $3::timestamptz END,
-			    finished_at = CASE WHEN cancel_requested_at IS NOT NULL THEN $4::timestamptz ELSE NULL::timestamptz END,
-			    updated_at = $4::timestamptz
-			WHERE id = $5
-			  AND lease_owner = $6
-			  AND status IN ('running', 'finalizing')
-			RETURNING %s
-		`, jobSelectCols), errCode, errMsg, nextPollAt, now, job.ID, e.cfg.LeaseOwner))
-	} else {
-		updated, err = scanJob(e.pool.QueryRow(ctx, fmt.Sprintf(`
-			UPDATE public.jobs
-			SET status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'failed' END,
-			    error_code = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL::text ELSE $1::text END,
-			    error_message = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL::text ELSE $2::text END,
-			    lease_owner = NULL,
-			    lease_expires_at = NULL,
-			    next_poll_at = NULL,
-			    finished_at = $3::timestamptz,
-			    updated_at = $3::timestamptz
-			WHERE id = $4
-			  AND lease_owner = $5
-			  AND status IN ('running', 'finalizing')
-			RETURNING %s
-		`, jobSelectCols), errCode, errMsg, now, job.ID, e.cfg.LeaseOwner))
+	var nextPollAt *time.Time
+	if !preserveFailure && retryable {
+		t := now.Add(retryBackoff(job.AttemptCount))
+		nextPollAt = &t
 	}
-	if err != nil {
+
+	updated, ok, err := e.store.PersistFailure(ctx, FailurePersistInput{
+		JobID:           job.ID,
+		LeaseOwner:      e.cfg.LeaseOwner,
+		ErrCode:         errCode,
+		ErrMessage:      errMsg,
+		PreserveFailure: preserveFailure,
+		Retryable:       retryable,
+		NextPollAt:      nextPollAt,
+		Now:             now,
+	})
+	if err != nil || !ok {
 		return
 	}
 
@@ -1218,49 +788,9 @@ func (e *Engine) releaseOwnedLeases() error {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownCleanupTimeout)
 	defer cancel()
 
-	now := e.now()
-	rows, err := e.pool.Query(ctx, fmt.Sprintf(`
-		UPDATE public.jobs
-		SET status = CASE
-				WHEN cancel_requested_at IS NOT NULL THEN 'cancelled'
-				ELSE 'queued'
-			END,
-			lease_owner = NULL,
-			lease_expires_at = NULL,
-			next_poll_at = CASE
-				WHEN cancel_requested_at IS NOT NULL THEN NULL::timestamptz
-				ELSE $2::timestamptz
-			END,
-			attempt_count = CASE
-				WHEN cancel_requested_at IS NOT NULL THEN attempt_count
-				ELSE GREATEST(attempt_count - 1, 0)
-			END,
-			finished_at = CASE
-				WHEN cancel_requested_at IS NOT NULL THEN $2::timestamptz
-				ELSE NULL::timestamptz
-			END,
-			updated_at = $2::timestamptz
-		WHERE lease_owner = $1
-		  AND status IN ('running', 'finalizing')
-		RETURNING %s
-	`, jobSelectCols), e.cfg.LeaseOwner, now)
+	released, err := e.store.ReleaseOwnedLeases(ctx, e.cfg.LeaseOwner, e.now())
 	if err != nil {
-		return mapPGError(err)
-	}
-
-	released := make([]Job, 0)
-	for rows.Next() {
-		j, scanErr := scanJob(rows)
-		if scanErr != nil {
-			rows.Close()
-			return scanErr
-		}
-		released = append(released, j)
-	}
-	rowsErr := rows.Err()
-	rows.Close()
-	if rowsErr != nil {
-		return mapPGError(rowsErr)
+		return err
 	}
 
 	for _, j := range released {
@@ -1284,7 +814,7 @@ func (e *Engine) emit(event string, job Job) {
 	e.broker.Publish(event, jobEventPayload(job))
 }
 
-// Wake signals idle workers to immediately check public.jobs for queued work,
+// Wake signals idle workers to immediately check the job queue for queued work,
 // such as after inserting a job row inside an external repository transaction.
 func (e *Engine) Wake() {
 	if e != nil {
@@ -1296,20 +826,5 @@ func (e *Engine) wake() {
 	select {
 	case e.wakeCh <- struct{}{}:
 	default:
-	}
-}
-
-// releaseAdvisoryLock releases a session-level PostgreSQL advisory lock on conn
-// using a detached timeout context. If unlocking fails or returns false, the
-// underlying connection is closed before pgxpool.Conn.Release so a locked session
-// is discarded rather than returned to the pool.
-func releaseAdvisoryLock(ctx context.Context, conn *pgxpool.Conn, lockKey int64) {
-	unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), advisoryUnlockTimeout)
-	defer cancel()
-
-	var unlocked bool
-	unlockErr := conn.QueryRow(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockKey).Scan(&unlocked)
-	if unlockErr != nil || !unlocked {
-		_ = conn.Conn().Close(unlockCtx)
 	}
 }

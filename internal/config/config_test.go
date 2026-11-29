@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -258,19 +257,18 @@ func TestLoad_TierPrecedence_FlagsBeatProcessEnvBeatDotEnvBeatDefaults(t *testin
 		"QUASARANK_DATABASE_URL=postgres://dotenv/db",
 		"QUASARANK_API_BASE_URL=http://dotenv.local",
 		"QUASARANK_API_KEY=dotenv-pub-key",
-		"LAB_API_KEY=dotenv-lab-key",
-		"LAB_OPENROUTER_MODEL=dotenv-lab-model",
+		"QUASARANK_OPENROUTER_MODEL=dotenv-model",
 		"",
 	}, "\n")
 	if err := os.WriteFile(envPath, []byte(dotEnvContent), 0o600); err != nil {
 		t.Fatalf("write temp .env: %v", err)
 	}
 
-	// Process ENV LAB_PORT=7900 must beat .env QUASARANK_PORT=7810 (tier beats prefix).
-	t.Setenv("LAB_PORT", "7900")
-	t.Setenv("LAB_DATABASE_URL", "postgres://env/db")
+	// Process ENV QUASARANK_PORT=7900 must beat .env QUASARANK_PORT=7810.
+	t.Setenv("QUASARANK_PORT", "7900")
+	t.Setenv("QUASARANK_DATABASE_URL", "postgres://env/db")
 
-	// First check without port flag: LAB_PORT in Process ENV beats QUASARANK_PORT in .env.
+	// First check without port flag: QUASARANK_PORT in Process ENV beats QUASARANK_PORT in .env.
 	cfgEnvWins, err := config.Load(config.FlagOverrides{
 		DataDir: ptr(tmpDir),
 		EnvFile: ptr(envPath),
@@ -279,7 +277,7 @@ func TestLoad_TierPrecedence_FlagsBeatProcessEnvBeatDotEnvBeatDefaults(t *testin
 		t.Fatalf("config.Load (env beats dotenv) failed: %v", err)
 	}
 	if cfgEnvWins.Server.Port != 7900 {
-		t.Errorf("cfgEnvWins.Server.Port = %d, want 7900 (Process ENV LAB_PORT beats .env QUASARANK_PORT)", cfgEnvWins.Server.Port)
+		t.Errorf("cfgEnvWins.Server.Port = %d, want 7900 (Process ENV QUASARANK_PORT beats .env QUASARANK_PORT)", cfgEnvWins.Server.Port)
 	}
 	if !cfgEnvWins.EnvFileExists {
 		t.Errorf("cfgEnvWins.EnvFileExists = false, want true")
@@ -288,10 +286,10 @@ func TestLoad_TierPrecedence_FlagsBeatProcessEnvBeatDotEnvBeatDefaults(t *testin
 		t.Errorf("cfgEnvWins.EnvFile = %q, want %q", cfgEnvWins.EnvFile, envPath)
 	}
 	if cfgEnvWins.APISwap.APIKey != "dotenv-pub-key" {
-		t.Errorf("cfgEnvWins.APISwap.APIKey = %q, want dotenv-pub-key (QUASARANK_* beats LAB_* within .env)", cfgEnvWins.APISwap.APIKey)
+		t.Errorf("cfgEnvWins.APISwap.APIKey = %q, want dotenv-pub-key", cfgEnvWins.APISwap.APIKey)
 	}
-	if cfgEnvWins.External.OpenRouter.Model != "dotenv-lab-model" {
-		t.Errorf("cfgEnvWins.External.OpenRouter.Model = %q, want dotenv-lab-model", cfgEnvWins.External.OpenRouter.Model)
+	if cfgEnvWins.External.OpenRouter.Model != "dotenv-model" {
+		t.Errorf("cfgEnvWins.External.OpenRouter.Model = %q, want dotenv-model", cfgEnvWins.External.OpenRouter.Model)
 	}
 
 	// Now check with flag override: FlagOverrides.Port beats Process ENV and .env.
@@ -477,7 +475,7 @@ func TestUpsertDotEnvKey_Atomic0600PreservesCommentsAndDeletesNil(t *testing.T) 
 		t.Errorf("unrelated keys corrupted: %#v", parsed)
 	}
 
-	// Delete with nil removes both QUASARANK_MCP_BEARER_TOKEN and legacy LAB_MCP_BEARER_TOKEN.
+	// Delete with nil removes only the target QUASARANK_MCP_BEARER_TOKEN key and leaves unrelated lines intact.
 	if err := config.UpsertDotEnvKey(envFile, "QUASARANK_MCP_BEARER_TOKEN", nil); err != nil {
 		t.Fatalf("UpsertDotEnvKey delete: %v", err)
 	}
@@ -496,12 +494,10 @@ func TestUpsertDotEnvKey_Atomic0600PreservesCommentsAndDeletesNil(t *testing.T) 
 	if strings.Contains(textAfterDelete, "QUASARANK_MCP_BEARER_TOKEN") {
 		t.Errorf("deleted key still present:\n%s", textAfterDelete)
 	}
-	if strings.Contains(textAfterDelete, "LAB_MCP_BEARER_TOKEN") {
-		t.Errorf("legacy LAB_ counterpart still present after nil delete:\n%s", textAfterDelete)
-	}
 	for _, want := range []string{
 		"# Quasarank local config",
 		"QUASARANK_PORT=7810",
+		"LAB_MCP_BEARER_TOKEN=legacy-token-placeholder",
 		"QUASARANK_OPENROUTER_MODEL=anthropic/claude-sonnet",
 	} {
 		if !strings.Contains(textAfterDelete, want) {
@@ -601,6 +597,8 @@ func TestEnvTemplate_MatchesDotEnvExampleAndLoadsCleanly(t *testing.T) {
 	}
 
 	for _, line := range []string{
+		"# QUASARANK_DB_PROVIDER=sqlite",
+		"# QUASARANK_SQLITE_PATH=",
 		"# QUASARANK_TEST_DATABASE_URL=",
 		"# QUASARANK_OUTBOUND_EGRESS_MODE=strict",
 		"# QUASARANK_PAGESPEED_ENDPOINT=",
@@ -629,6 +627,9 @@ func TestEnvTemplate_MatchesDotEnvExampleAndLoadsCleanly(t *testing.T) {
 	}
 	if cfg.OutboundEgressMode != config.OutboundEgressStrict {
 		t.Errorf("loaded .env.example OutboundEgressMode = %q, want strict", cfg.OutboundEgressMode)
+	}
+	if cfg.EffectiveDBProvider() != config.DBProviderSQLite {
+		t.Errorf("loaded .env.example EffectiveDBProvider() = %q, want %q", cfg.EffectiveDBProvider(), config.DBProviderSQLite)
 	}
 	if cfg.Server.Port != config.DefaultPort || cfg.Server.Host != config.DefaultHost {
 		t.Errorf("loaded .env.example server = %s:%d, want %s:%d", cfg.Server.Host, cfg.Server.Port, config.DefaultHost, config.DefaultPort)
@@ -664,59 +665,90 @@ func TestLoadDotEnvFile_MissingExistsAndSyntaxError(t *testing.T) {
 	}
 }
 
-func TestLookupProcessEnv_AndLookupDotEnv_BlankAndAliasPrecedence(t *testing.T) {
+func TestLookupEnv_RequiresQuasarankPrefixAndIgnoresLegacyLab(t *testing.T) {
 	clearLabEnv(t)
 
-	// Neither set.
-	if val, name, set := config.LookupProcessEnv("LAB_API_KEY"); val != "" || name != "" || set {
-		t.Fatalf("neither set: got (%q, %q, %v), want (\"\", \"\", false)", val, name, set)
+	if config.PublicEnvPrefix != "QUASARANK_" {
+		t.Fatalf("PublicEnvPrefix = %q, want QUASARANK_", config.PublicEnvPrefix)
 	}
 
-	// Only QUASARANK_ set to empty string -> reports ("", "QUASARANK_API_KEY", true).
+	// Unset in process env and map.
+	if val := config.LookupEnv("QUASARANK_API_KEY"); val != "" {
+		t.Fatalf("LookupEnv(unset) = %q, want empty", val)
+	}
+	if val, set := config.LookupProcessEnv("QUASARANK_API_KEY"); val != "" || set {
+		t.Fatalf("LookupProcessEnv(unset) = (%q, %v), want (\"\", false)", val, set)
+	}
+	if val, set := config.LookupDotEnv(nil, "QUASARANK_API_KEY"); val != "" || set {
+		t.Fatalf("LookupDotEnv(nil) = (%q, %v), want (\"\", false)", val, set)
+	}
+	if val := config.LookupEnvInMap(nil, "QUASARANK_API_KEY"); val != "" {
+		t.Fatalf("LookupEnvInMap(nil) = %q, want empty", val)
+	}
+
+	// Legacy LAB_API_KEY alone is ignored across all four helpers.
+	t.Setenv("LAB_API_KEY", "legacy-val")
+	if val := config.LookupEnv("QUASARANK_API_KEY"); val != "" {
+		t.Fatalf("LookupEnv with only LAB_API_KEY = %q, want empty", val)
+	}
+	if val, set := config.LookupProcessEnv("QUASARANK_API_KEY"); val != "" || set {
+		t.Fatalf("LookupProcessEnv with only LAB_API_KEY = (%q, %v), want (\"\", false)", val, set)
+	}
+	labOnlyMap := map[string]string{"LAB_API_KEY": "legacy-map-val"}
+	if val, set := config.LookupDotEnv(labOnlyMap, "QUASARANK_API_KEY"); val != "" || set {
+		t.Fatalf("LookupDotEnv with only LAB_API_KEY = (%q, %v), want (\"\", false)", val, set)
+	}
+	if val := config.LookupEnvInMap(labOnlyMap, "QUASARANK_API_KEY"); val != "" {
+		t.Fatalf("LookupEnvInMap with only LAB_API_KEY = %q, want empty", val)
+	}
+
+	// Set-but-empty QUASARANK_API_KEY is distinguishable from unset in LookupProcessEnv and LookupDotEnv.
 	t.Setenv("QUASARANK_API_KEY", "")
-	if val, name, set := config.LookupProcessEnv("LAB_API_KEY"); val != "" || name != "QUASARANK_API_KEY" || !set {
-		t.Fatalf("QUASARANK empty: got (%q, %q, %v), want (\"\", \"QUASARANK_API_KEY\", true)", val, name, set)
+	if val := config.LookupEnv("QUASARANK_API_KEY"); val != "" {
+		t.Fatalf("LookupEnv(empty) = %q, want empty", val)
+	}
+	if val, set := config.LookupProcessEnv("QUASARANK_API_KEY"); val != "" || !set {
+		t.Fatalf("LookupProcessEnv(empty) = (%q, %v), want (\"\", true)", val, set)
+	}
+	emptyMap := map[string]string{"QUASARANK_API_KEY": "", "LAB_API_KEY": "legacy-map-val"}
+	if val, set := config.LookupDotEnv(emptyMap, "QUASARANK_API_KEY"); val != "" || !set {
+		t.Fatalf("LookupDotEnv(empty) = (%q, %v), want (\"\", true)", val, set)
+	}
+	if val := config.LookupEnvInMap(emptyMap, "QUASARANK_API_KEY"); val != "" {
+		t.Fatalf("LookupEnvInMap(empty) = %q, want empty", val)
 	}
 
-	// QUASARANK_ empty + LAB_ non-empty -> falls back to LAB_.
-	t.Setenv("LAB_API_KEY", "lab-val")
-	if val, name, set := config.LookupProcessEnv("LAB_API_KEY"); val != "lab-val" || name != "LAB_API_KEY" || !set {
-		t.Fatalf("QUASARANK empty + LAB set: got (%q, %q, %v), want (\"lab-val\", \"LAB_API_KEY\", true)", val, name, set)
+	// Non-empty QUASARANK_API_KEY resolves cleanly.
+	t.Setenv("QUASARANK_API_KEY", "pub-val")
+	if val := config.LookupEnv("QUASARANK_API_KEY"); val != "pub-val" {
+		t.Fatalf("LookupEnv(set) = %q, want pub-val", val)
+	}
+	if val, set := config.LookupProcessEnv("QUASARANK_API_KEY"); val != "pub-val" || !set {
+		t.Fatalf("LookupProcessEnv(set) = (%q, %v), want (\"pub-val\", true)", val, set)
+	}
+	pubMap := map[string]string{"QUASARANK_API_KEY": "map-pub", "LAB_API_KEY": "legacy-map-val"}
+	if val, set := config.LookupDotEnv(pubMap, "QUASARANK_API_KEY"); val != "map-pub" || !set {
+		t.Fatalf("LookupDotEnv(set) = (%q, %v), want (\"map-pub\", true)", val, set)
+	}
+	if val := config.LookupEnvInMap(pubMap, "QUASARANK_API_KEY"); val != "map-pub" {
+		t.Fatalf("LookupEnvInMap(set) = %q, want map-pub", val)
 	}
 
-	// QUASARANK_ whitespace-only + LAB_ non-empty -> prefers QUASARANK_ so blank-secret checks fail closed.
-	t.Setenv("QUASARANK_API_KEY", "   ")
-	if val, name, set := config.LookupProcessEnv("LAB_API_KEY"); val != "   " || name != "QUASARANK_API_KEY" || !set {
-		t.Fatalf("QUASARANK whitespace + LAB set: got (%q, %q, %v), want (\"   \", \"QUASARANK_API_KEY\", true)", val, name, set)
+	// All four lookup functions panic when called without the QUASARANK_ prefix.
+	assertPanics := func(t *testing.T, label string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s did not panic", label)
+			}
+		}()
+		fn()
 	}
-
-	// Only LAB_ set to whitespace -> reports ("   ", "LAB_API_KEY", true).
-	unsetEnv(t, "QUASARANK_API_KEY")
-	t.Setenv("LAB_API_KEY", "   ")
-	if val, name, set := config.LookupProcessEnv("LAB_API_KEY"); val != "   " || name != "LAB_API_KEY" || !set {
-		t.Fatalf("LAB whitespace: got (%q, %q, %v), want (\"   \", \"LAB_API_KEY\", true)", val, name, set)
-	}
-
-	// LookupDotEnv + LookupEnvInMap mirror the same alias rules within a map.
-	m := map[string]string{
-		"QUASARANK_API_KEY": "",
-		"LAB_API_KEY":       "map-lab",
-	}
-	if val, name, set := config.LookupDotEnv(m, "LAB_API_KEY"); val != "map-lab" || name != "LAB_API_KEY" || !set {
-		t.Fatalf("LookupDotEnv fallback: got (%q, %q, %v)", val, name, set)
-	}
-	if val, name := config.LookupEnvInMap(m, "LAB_API_KEY"); val != "map-lab" || name != "LAB_API_KEY" {
-		t.Fatalf("LookupEnvInMap fallback: got (%q, %q)", val, name)
-	}
-	m2 := map[string]string{"QUASARANK_API_KEY": ""}
-	if val, name, set := config.LookupDotEnv(m2, "LAB_API_KEY"); val != "" || name != "QUASARANK_API_KEY" || !set {
-		t.Fatalf("LookupDotEnv empty public: got (%q, %q, %v)", val, name, set)
-	}
-	if val, name := config.LookupEnvInMap(m2, "LAB_API_KEY"); val != "" || name != "" {
-		t.Fatalf("LookupEnvInMap empty public: got (%q, %q), want (\"\", \"\")", val, name)
-	}
-	if val, name, set := config.LookupDotEnv(nil, "LAB_API_KEY"); val != "" || name != "" || set {
-		t.Fatalf("LookupDotEnv nil map: got (%q, %q, %v)", val, name, set)
+	for _, badKey := range []string{"LAB_API_KEY", "HOME"} {
+		assertPanics(t, "LookupEnv("+badKey+")", func() { _ = config.LookupEnv(badKey) })
+		assertPanics(t, "LookupProcessEnv("+badKey+")", func() { _, _ = config.LookupProcessEnv(badKey) })
+		assertPanics(t, "LookupDotEnv("+badKey+")", func() { _, _ = config.LookupDotEnv(pubMap, badKey) })
+		assertPanics(t, "LookupEnvInMap("+badKey+")", func() { _ = config.LookupEnvInMap(pubMap, badKey) })
 	}
 }
 
@@ -766,8 +798,8 @@ func TestResolveMasterKey_PrecedenceEnvDotEnvAndFile(t *testing.T) {
 		t.Fatalf("SafeSummary leaked MasterKey")
 	}
 
-	// Process ENV LAB_MASTER_KEY beats .env QUASARANK_MASTER_KEY.
-	t.Setenv("LAB_MASTER_KEY", procEnvHex)
+	// Process ENV QUASARANK_MASTER_KEY beats .env QUASARANK_MASTER_KEY.
+	t.Setenv("QUASARANK_MASTER_KEY", procEnvHex)
 	cfg2, err := config.Load(config.FlagOverrides{DataDir: ptr(dataDir), EnvFile: ptr(envFile)})
 	if err != nil {
 		t.Fatalf("config.Load with process env master key: %v", err)
@@ -786,7 +818,6 @@ func TestResolveMasterKey_PrecedenceEnvDotEnvAndFile(t *testing.T) {
 		t.Fatalf("Load with blank QUASARANK_MASTER_KEY = %v, want error naming QUASARANK_MASTER_KEY", err)
 	}
 	unsetEnv(t, "QUASARANK_MASTER_KEY")
-	unsetEnv(t, "LAB_MASTER_KEY")
 
 	blankCfg := config.DefaultConfig()
 	blankCfg.DataDir = dataDir
@@ -897,10 +928,10 @@ func TestLoad_ValidationAndEnvCapabilities(t *testing.T) {
 
 	t.Run("per_slot_env_overrides", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		t.Setenv("LAB_API_CAP_AUDIT_PAGE_ANALYZER_EXT_MODE", "remote_api")
-		t.Setenv("LAB_API_CAP_AUDIT_PAGE_ANALYZER_EXT_ENDPOINT", "http://127.0.0.1:17810/v1/ext")
-		t.Setenv("LAB_API_FALLBACK_POLICY", "fallback_local")
-		t.Setenv("LAB_API_TIMEOUT_MS", "9000")
+		t.Setenv("QUASARANK_API_CAP_AUDIT_PAGE_ANALYZER_EXT_MODE", "remote_api")
+		t.Setenv("QUASARANK_API_CAP_AUDIT_PAGE_ANALYZER_EXT_ENDPOINT", "http://127.0.0.1:17810/v1/ext")
+		t.Setenv("QUASARANK_API_FALLBACK_POLICY", "fallback_local")
+		t.Setenv("QUASARANK_API_TIMEOUT_MS", "9000")
 
 		cfg, err := config.Load(config.FlagOverrides{DataDir: ptr(tmpDir)})
 		if err != nil {
@@ -951,10 +982,10 @@ func TestLoad_ValidationAndEnvCapabilities(t *testing.T) {
 
 		t.Run("normalizes_env_case_insensitively", func(t *testing.T) {
 			clearLabEnv(t)
-			t.Setenv("LAB_FORMAT", "  JSON  ")
+			t.Setenv("QUASARANK_FORMAT", "  JSON  ")
 			cfg, err := config.Load(config.FlagOverrides{DataDir: ptr(tmpDir)})
 			if err != nil {
-				t.Fatalf("config.Load with LAB_FORMAT='  JSON  ' failed: %v", err)
+				t.Fatalf("config.Load with QUASARANK_FORMAT='  JSON  ' failed: %v", err)
 			}
 			if cfg.Format != "json" {
 				t.Errorf("cfg.Format = %q, want json", cfg.Format)
@@ -976,12 +1007,12 @@ func TestLoad_ValidationAndEnvCapabilities(t *testing.T) {
 			}
 		})
 
-		t.Run("rejects_invalid_LAB_FORMAT", func(t *testing.T) {
+		t.Run("rejects_invalid_QUASARANK_FORMAT", func(t *testing.T) {
 			clearLabEnv(t)
-			t.Setenv("LAB_FORMAT", "bogus")
+			t.Setenv("QUASARANK_FORMAT", "bogus")
 			_, err := config.Load(config.FlagOverrides{DataDir: ptr(tmpDir)})
 			if err == nil {
-				t.Fatalf("expected error for LAB_FORMAT=bogus, got nil")
+				t.Fatalf("expected error for QUASARANK_FORMAT=bogus, got nil")
 			}
 			if !strings.Contains(strings.ToLower(err.Error()), "format") {
 				t.Fatalf("error %q should mention format", err.Error())
@@ -1053,29 +1084,29 @@ func TestMasterKey_Creates0600AndEnvOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode test hex: %v", err)
 	}
-	t.Setenv("LAB_MASTER_KEY", envHex)
+	t.Setenv("QUASARANK_MASTER_KEY", envHex)
 
 	key3, err := config.LoadOrCreateMasterKey(dataDir)
 	if err != nil {
-		t.Fatalf("LoadOrCreateMasterKey with hex LAB_MASTER_KEY failed: %v", err)
+		t.Fatalf("LoadOrCreateMasterKey with hex QUASARANK_MASTER_KEY failed: %v", err)
 	}
 	if !bytes.Equal(key3, wantEnvKey) {
 		t.Fatalf("env override key mismatch: got %x, want %x", key3, wantEnvKey)
 	}
 
 	envB64 := base64.StdEncoding.EncodeToString(wantEnvKey)
-	t.Setenv("LAB_MASTER_KEY", envB64)
+	t.Setenv("QUASARANK_MASTER_KEY", envB64)
 	key4, err := config.LoadOrCreateMasterKey(dataDir)
 	if err != nil {
-		t.Fatalf("LoadOrCreateMasterKey with base64 LAB_MASTER_KEY failed: %v", err)
+		t.Fatalf("LoadOrCreateMasterKey with base64 QUASARANK_MASTER_KEY failed: %v", err)
 	}
 	if !bytes.Equal(key4, wantEnvKey) {
 		t.Fatalf("base64 env override key mismatch")
 	}
 
-	t.Setenv("LAB_MASTER_KEY", "not-a-valid-key")
+	t.Setenv("QUASARANK_MASTER_KEY", "not-a-valid-key")
 	if _, err := config.LoadOrCreateMasterKey(dataDir); err == nil {
-		t.Fatalf("expected error for malformed LAB_MASTER_KEY, got nil")
+		t.Fatalf("expected error for malformed QUASARANK_MASTER_KEY, got nil")
 	}
 }
 
@@ -1562,19 +1593,19 @@ func TestConfig_FourCrawlerAndPageSpeedKeys_AndRedaction(t *testing.T) {
 		t.Errorf("External.PageSpeed.APIKey mismatch from .env")
 	}
 
-	// LAB_* process env tier overrides .env QUASARANK_*.
-	t.Setenv("LAB_WEB_BOT_AUTH_JWK", rawJWK)
-	t.Setenv("LAB_WEB_BOT_AUTH_ORIGIN", "https://env-bot.example.com")
-	t.Setenv("LAB_PAGESPEED_API_KEY", "AIza"+"EnvPageSpeedSecret")
+	// QUASARANK_* process env tier overrides .env QUASARANK_*.
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_JWK", rawJWK)
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_ORIGIN", "https://env-bot.example.com")
+	t.Setenv("QUASARANK_PAGESPEED_API_KEY", "AIza"+"EnvPageSpeedSecret")
 	chromePath := filepath.Join(t.TempDir(), "env-chrome")
-	t.Setenv("LAB_LIGHTHOUSE_CHROME_PATH", chromePath)
+	t.Setenv("QUASARANK_LIGHTHOUSE_CHROME_PATH", chromePath)
 
 	cfg, err = config.Load(flags)
 	if err != nil {
 		t.Fatalf("config.Load(env) failed: %v", err)
 	}
 	if cfg.Crawler.WebBotAuthJWK != rawJWK {
-		t.Errorf("Crawler.WebBotAuthJWK not overridden by LAB_WEB_BOT_AUTH_JWK")
+		t.Errorf("Crawler.WebBotAuthJWK not overridden by QUASARANK_WEB_BOT_AUTH_JWK")
 	}
 	if cfg.Crawler.SignatureAgentOrigin != "https://env-bot.example.com" {
 		t.Errorf("Crawler.SignatureAgentOrigin = %q, want https://env-bot.example.com", cfg.Crawler.SignatureAgentOrigin)
@@ -1583,22 +1614,22 @@ func TestConfig_FourCrawlerAndPageSpeedKeys_AndRedaction(t *testing.T) {
 		t.Errorf("Crawler.LighthouseChromePath = %q, want %q", cfg.Crawler.LighthouseChromePath, chromePath)
 	}
 	if cfg.External.PageSpeed.APIKey != "AIza"+"EnvPageSpeedSecret" {
-		t.Errorf("External.PageSpeed.APIKey not overridden by LAB_PAGESPEED_API_KEY")
+		t.Errorf("External.PageSpeed.APIKey not overridden by QUASARANK_PAGESPEED_API_KEY")
 	}
 
 	// Malformed env JWK never fails startup config resolution.
-	t.Setenv("LAB_WEB_BOT_AUTH_JWK", `{"kty":"OKP","d":"LEAK_CANARY_SEED"}`)
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_JWK", `{"kty":"OKP","d":"LEAK_CANARY_SEED"}`)
 	if _, err := config.Load(flags); err != nil {
-		t.Fatalf("config.Load with malformed LAB_WEB_BOT_AUTH_JWK must not fail: %v", err)
+		t.Fatalf("config.Load with malformed QUASARANK_WEB_BOT_AUTH_JWK must not fail: %v", err)
 	}
-	t.Setenv("LAB_WEB_BOT_AUTH_JWK", rawJWK)
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_JWK", rawJWK)
 
 	// Non-HTTPS origin is rejected by Config.Validate.
-	t.Setenv("LAB_WEB_BOT_AUTH_ORIGIN", "http://bot.example.com")
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_ORIGIN", "http://bot.example.com")
 	if _, err := config.Load(flags); err == nil {
-		t.Fatalf("config.Load with http:// LAB_WEB_BOT_AUTH_ORIGIN must fail")
+		t.Fatalf("config.Load with http:// QUASARANK_WEB_BOT_AUTH_ORIGIN must fail")
 	}
-	t.Setenv("LAB_WEB_BOT_AUTH_ORIGIN", "https://env-bot.example.com")
+	t.Setenv("QUASARANK_WEB_BOT_AUTH_ORIGIN", "https://env-bot.example.com")
 
 	// slog redaction for both secret attribute names.
 	var buf bytes.Buffer
@@ -1734,14 +1765,14 @@ func TestConfig_MCPBearerToken_BindingValidationAndRedaction(t *testing.T) {
 		t.Errorf("MCP.BearerToken not bound from .env")
 	}
 
-	// LAB_MCP_BEARER_TOKEN overrides .env and is trimmed.
-	t.Setenv("LAB_MCP_BEARER_TOKEN", "  "+envToken+"\n")
+	// QUASARANK_MCP_BEARER_TOKEN overrides .env and is trimmed.
+	t.Setenv("QUASARANK_MCP_BEARER_TOKEN", "  "+envToken+"\n")
 	cfg, err = config.Load(flags)
 	if err != nil {
 		t.Fatalf("config.Load(env) failed: %v", err)
 	}
 	if cfg.MCP.BearerToken != envToken {
-		t.Errorf("MCP.BearerToken not overridden (trimmed) by LAB_MCP_BEARER_TOKEN")
+		t.Errorf("MCP.BearerToken not overridden (trimmed) by QUASARANK_MCP_BEARER_TOKEN")
 	}
 
 	// Invalid env and .env values fail closed without echoing the token.
@@ -1759,19 +1790,19 @@ func TestConfig_MCPBearerToken_BindingValidationAndRedaction(t *testing.T) {
 		"env_short_31": canary + strings.Repeat("0", 13),
 		"env_space":    canary + " " + strings.Repeat("0", 32),
 	} {
-		t.Setenv("LAB_MCP_BEARER_TOKEN", bad)
+		t.Setenv("QUASARANK_MCP_BEARER_TOKEN", bad)
 		assertRejected(t, label)
 	}
 	// A set-but-blank variable must never silently disable MCP authentication.
-	t.Setenv("LAB_MCP_BEARER_TOKEN", "   ")
+	t.Setenv("QUASARANK_MCP_BEARER_TOKEN", "   ")
 	assertRejected(t, "env_blank")
-	t.Setenv("LAB_MCP_BEARER_TOKEN", "")
+	t.Setenv("QUASARANK_MCP_BEARER_TOKEN", "")
 	writeDotEnv(t, "   ")
 	assertRejected(t, "dotenv_blank")
 	writeDotEnv(t, canary+strings.Repeat("0", 13))
 	assertRejected(t, "dotenv_short_31")
 	writeDotEnv(t, dotEnvToken)
-	t.Setenv("LAB_MCP_BEARER_TOKEN", envToken)
+	t.Setenv("QUASARANK_MCP_BEARER_TOKEN", envToken)
 	cfg, err = config.Load(flags)
 	if err != nil {
 		t.Fatalf("config.Load(env restored) failed: %v", err)
@@ -1808,104 +1839,106 @@ func TestConfig_MCPBearerToken_BindingValidationAndRedaction(t *testing.T) {
 	}
 }
 
-func TestLookupEnv_PrefersNonEmptyQuasarankAlias(t *testing.T) {
+func TestLoad_IgnoresAllLegacyLabVariables(t *testing.T) {
 	clearLabEnv(t)
-	check := func(step, wantValue, wantName string) {
-		t.Helper()
-		value, name := config.LookupEnv("LAB_API_KEY")
-		if value != wantValue || name != wantName {
-			t.Fatalf("%s: LookupEnv(LAB_API_KEY) = (%q, %q), want (%q, %q)", step, value, name, wantValue, wantName)
-		}
-	}
-	t.Setenv("LAB_API_KEY", "lab-value")
-	check("only LAB set", "lab-value", "LAB_API_KEY")
-	t.Setenv("QUASARANK_API_KEY", "public-value")
-	check("both set", "public-value", "QUASARANK_API_KEY")
-	t.Setenv("QUASARANK_API_KEY", "")
-	check("empty alias falls through", "lab-value", "LAB_API_KEY")
-	t.Setenv("LAB_API_KEY", "")
-	check("neither set", "", "")
-}
 
-func TestLookupEnv_PanicsWithoutLabPrefix(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("LookupEnv(\"HOME\") did not panic")
-		}
-	}()
-	config.LookupEnv("HOME")
-}
+	root := t.TempDir()
+	xdgCfg := filepath.Join(root, "xdg-cfg")
+	xdgData := filepath.Join(root, "xdg-data")
+	xdgCache := filepath.Join(root, "xdg-cache")
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CACHE_HOME", xdgCache)
 
-func TestLoad_QuasarankAliasesOverrideLab(t *testing.T) {
-	tmpA := t.TempDir()
-	tmpB := t.TempDir()
-	cases := []struct {
-		name     string
-		pubVar   string
-		pubValue string
-		labVar   string
-		labValue string
-		got      func(config.Config) string
-		want     string
-	}{
-		{"api key", "QUASARANK_API_KEY", "pub", "LAB_API_KEY", "lab",
-			func(c config.Config) string { return c.APISwap.APIKey }, "pub"},
-		{"dataforseo login", "QUASARANK_DATAFORSEO_LOGIN", "pub-login", "LAB_DATAFORSEO_LOGIN", "lab-login",
-			func(c config.Config) string { return c.External.DataForSEO.Login }, "pub-login"},
-		{"openrouter model", "QUASARANK_OPENROUTER_MODEL", "pub/model", "LAB_OPENROUTER_MODEL", "lab/model",
-			func(c config.Config) string { return c.External.OpenRouter.Model }, "pub/model"},
-		{"port", "QUASARANK_PORT", "7813", "LAB_PORT", "7815",
-			func(c config.Config) string { return strconv.Itoa(c.Server.Port) }, "7813"},
-		{"capability mode", "QUASARANK_API_CAP_SEARCH_OPPORTUNITY_SCORER_MODE", "stub",
-			"LAB_API_CAP_SEARCH_OPPORTUNITY_SCORER_MODE", "local",
-			func(c config.Config) string { return c.APISwap.Capabilities["search.opportunity_scorer"].Mode }, "stub"},
-		{"data dir", "QUASARANK_DATA_DIR", tmpA, "LAB_DATA_DIR", tmpB,
-			func(c config.Config) string { return c.DataDir }, tmpA},
+	legacyVars := map[string]string{
+		"LAB_DATABASE_URL":           "postgres://u:p@127.0.0.1:7813/legacy",
+		"LAB_DB_PROVIDER":            "postgres",
+		"LAB_SQLITE_PATH":            "~/legacy.db",
+		"LAB_PORT":                   "9999",
+		"LAB_API_KEY":                "legacy",
+		"LAB_OPENROUTER_API_KEY":     "legacy",
+		"LAB_MCP_BEARER_TOKEN":       "short",
+		"LAB_MASTER_KEY":             "   ",
+		"LAB_OUTBOUND_EGRESS_MODE":   "bogus",
+		"LAB_ENV_FILE":               "/nonexistent/legacy.env",
+		"LAB_DATA_DIR":               "/nonexistent/legacy-data",
+		"LAB_CACHE_DIR":              "/nonexistent/legacy-cache",
+		"LAB_PAGESPEED_ENDPOINT":     "ftp://bad.example/legacy",
+		"LAB_DATAFORSEO_BASE_URL":    "ftp://bad.example/legacy",
+		"LAB_TREG_BASE_URL":          "ftp://bad.example/legacy",
+		"LAB_BUDGET_DAILY_USD_LIMIT": "not-a-number",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			clearLabEnv(t)
-			if tc.labVar != "LAB_DATA_DIR" {
-				t.Setenv("LAB_DATA_DIR", t.TempDir())
-			}
-			t.Setenv(tc.pubVar, tc.pubValue)
-			t.Setenv(tc.labVar, tc.labValue)
-			cfg, err := config.Load(config.FlagOverrides{})
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if got := tc.got(cfg); got != tc.want {
-				t.Fatalf("%s=%q and %s=%q resolved to %q, want %q", tc.pubVar, tc.pubValue, tc.labVar, tc.labValue, got, tc.want)
-			}
-		})
-	}
-}
 
-func TestLoad_InvalidAliasValueNamesTheAliasVariable(t *testing.T) {
-	clearLabEnv(t)
-	t.Setenv("LAB_DATA_DIR", t.TempDir())
-	t.Setenv("LAB_PORT", "7815")
-	t.Setenv("QUASARANK_PORT", "abc")
-	_, err := config.Load(config.FlagOverrides{})
-	if err == nil {
-		t.Fatal("Load with QUASARANK_PORT=abc: want an error, got nil")
+	var dotEnvLines []string
+	for k, v := range legacyVars {
+		t.Setenv(k, v)
+		dotEnvLines = append(dotEnvLines, k+`="`+v+`"`)
 	}
-	if !strings.Contains(err.Error(), "QUASARANK_PORT") {
-		t.Fatalf("Load error %q does not name QUASARANK_PORT", err)
-	}
-}
+	dotEnvPath := writeTestEnvFile(t, strings.Join(dotEnvLines, "\n")+"\n")
 
-func TestLoad_WhitespaceQuasarankBearerFailsClosedOverValidLab(t *testing.T) {
-	clearLabEnv(t)
-	t.Setenv("LAB_DATA_DIR", t.TempDir())
-	t.Setenv("LAB_MCP_BEARER_TOKEN", strings.Repeat("0123456789abcdef", 4))
-	t.Setenv("QUASARANK_MCP_BEARER_TOKEN", "   ")
-	_, err := config.Load(config.FlagOverrides{})
-	if !errors.Is(err, config.ErrInvalidMCPBearerToken) {
-		t.Fatalf("Load error = %v, want ErrInvalidMCPBearerToken", err)
+	// LAB_ENV_FILE in process env must not count as an explicit env file.
+	resolvedEnv, explicit, err := config.ResolveEnvFile(config.FlagOverrides{})
+	if err != nil || explicit || resolvedEnv != config.DefaultEnvFile() {
+		t.Fatalf("ResolveEnvFile with LAB_ENV_FILE = (%q, %v, %v), want (%q, false, nil)", resolvedEnv, explicit, err, config.DefaultEnvFile())
 	}
-	if !strings.Contains(err.Error(), "QUASARANK_MCP_BEARER_TOKEN") {
-		t.Fatalf("Load error %q does not name QUASARANK_MCP_BEARER_TOKEN", err)
+
+	// Omit FlagOverrides.DataDir / CacheDir so LAB_DATA_DIR and LAB_CACHE_DIR are unmasked.
+	cfg, err := config.Load(config.FlagOverrides{
+		EnvFile: ptr(dotEnvPath),
+	})
+	if err != nil {
+		t.Fatalf("config.Load with legacy LAB_* vars failed: %v", err)
+	}
+	wantDataDir := filepath.Join(xdgData, "quasarank")
+	wantCacheDir := filepath.Join(xdgCache, "quasarank")
+	if cfg.DataDir != wantDataDir || cfg.DataDir != config.DefaultDataDir() {
+		t.Errorf("DataDir = %q, want isolated default %q (DefaultDataDir=%q)", cfg.DataDir, wantDataDir, config.DefaultDataDir())
+	}
+	if cfg.CacheDir != wantCacheDir || cfg.CacheDir != config.DefaultCacheDir() {
+		t.Errorf("CacheDir = %q, want isolated default %q (DefaultCacheDir=%q)", cfg.CacheDir, wantCacheDir, config.DefaultCacheDir())
+	}
+	if cfg.EffectiveDBProvider() != config.DBProviderSQLite {
+		t.Errorf("EffectiveDBProvider() = %q, want sqlite", cfg.EffectiveDBProvider())
+	}
+	if cfg.DBProvider != "" || cfg.DatabaseURL != "" || cfg.SQLitePath != "" {
+		t.Errorf("legacy DB vars leaked into config: provider=%q url=%q sqlite=%q", cfg.DBProvider, cfg.DatabaseURL, cfg.SQLitePath)
+	}
+	if cfg.Server.Port != 7810 {
+		t.Errorf("Server.Port = %d, want 7810", cfg.Server.Port)
+	}
+	if cfg.APISwap.APIKey != "" {
+		t.Errorf("APISwap.APIKey = %q, want empty", cfg.APISwap.APIKey)
+	}
+	if cfg.External.OpenRouter.APIKey != "" {
+		t.Errorf("External.OpenRouter.APIKey = %q, want empty", cfg.External.OpenRouter.APIKey)
+	}
+	if cfg.MCP.BearerToken != "" {
+		t.Errorf("MCP.BearerToken = %q, want empty", cfg.MCP.BearerToken)
+	}
+	if cfg.MasterKey != "" {
+		t.Errorf("MasterKey = %q, want empty", cfg.MasterKey)
+	}
+	if cfg.OutboundEgressMode != config.OutboundEgressStrict {
+		t.Errorf("OutboundEgressMode = %q, want strict", cfg.OutboundEgressMode)
+	}
+
+	// Empty QUASARANK_PORT="" in process env falls through to .env, while whitespace fails closed.
+	portEnvFile := writeTestEnvFile(t, "QUASARANK_PORT=7821\n")
+	t.Setenv("QUASARANK_PORT", "")
+	cfgFallthrough, err := config.Load(config.FlagOverrides{
+		EnvFile: ptr(portEnvFile),
+	})
+	if err != nil {
+		t.Fatalf("Load with empty QUASARANK_PORT fell through failed: %v", err)
+	}
+	if cfgFallthrough.Server.Port != 7821 {
+		t.Errorf("Server.Port with empty process QUASARANK_PORT = %d, want 7821 from .env", cfgFallthrough.Server.Port)
+	}
+	t.Setenv("QUASARANK_PORT", "   ")
+	if _, err := config.Load(config.FlagOverrides{
+		EnvFile: ptr(portEnvFile),
+	}); err == nil || !strings.Contains(err.Error(), "QUASARANK_PORT") {
+		t.Fatalf("Load with whitespace QUASARANK_PORT err = %v, want error naming QUASARANK_PORT", err)
 	}
 }
 
@@ -1930,30 +1963,92 @@ func TestLoadOrCreateMasterKey_AcceptsQuasarankAlias(t *testing.T) {
 	}
 }
 
-func TestLoadOrCreateMasterKey_WhitespaceQuasarankAliasFailsClosedOverValidLab(t *testing.T) {
+func TestLoadOrCreateMasterKey_WhitespaceQuasarankFailsClosedAndIgnoresLab(t *testing.T) {
 	clearLabEnv(t)
-	dataDir := filepath.Join(t.TempDir(), "lab-state")
-	t.Setenv("LAB_MASTER_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+	const validLabHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	validLabKey, err := hex.DecodeString(validLabHex)
+	if err != nil {
+		t.Fatalf("decode hex: %v", err)
+	}
+
+	// Whitespace QUASARANK_MASTER_KEY fails closed naming QUASARANK_MASTER_KEY even with valid LAB_MASTER_KEY.
+	blankDir := filepath.Join(t.TempDir(), "blank-state")
+	t.Setenv("LAB_MASTER_KEY", validLabHex)
 	t.Setenv("QUASARANK_MASTER_KEY", "   ")
-	_, err := config.LoadOrCreateMasterKey(dataDir)
-	if err == nil || !strings.Contains(err.Error(), "QUASARANK_MASTER_KEY") {
+	if _, err := config.LoadOrCreateMasterKey(blankDir); err == nil || !strings.Contains(err.Error(), "QUASARANK_MASTER_KEY") {
 		t.Fatalf("LoadOrCreateMasterKey with blank QUASARANK_MASTER_KEY: err = %v, want one naming QUASARANK_MASTER_KEY", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(dataDir, "master.key")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("master.key must not be created when the master key variable is blank (stat err = %v)", statErr)
+	if _, statErr := os.Stat(filepath.Join(blankDir, "master.key")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("master.key must not be created when QUASARANK_MASTER_KEY is blank (stat err = %v)", statErr)
+	}
+
+	// Whitespace LAB_MASTER_KEY is ignored; creates <dataDir>/master.key instead.
+	unsetEnv(t, "QUASARANK_MASTER_KEY")
+	t.Setenv("LAB_MASTER_KEY", "   ")
+	fileDir := filepath.Join(t.TempDir(), "file-state")
+	createdKey, err := config.LoadOrCreateMasterKey(fileDir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateMasterKey with blank LAB_MASTER_KEY failed: %v", err)
+	}
+	if len(createdKey) != 32 {
+		t.Fatalf("len(createdKey) = %d, want 32", len(createdKey))
+	}
+	if _, statErr := os.Stat(filepath.Join(fileDir, "master.key")); statErr != nil {
+		t.Fatalf("expected master.key to be created when only LAB_MASTER_KEY is set: %v", statErr)
+	}
+
+	// Valid hex LAB_MASTER_KEY is ignored; reads existing <dataDir>/master.key instead.
+	t.Setenv("LAB_MASTER_KEY", validLabHex)
+	readKey, err := config.LoadOrCreateMasterKey(fileDir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateMasterKey with valid LAB_MASTER_KEY failed: %v", err)
+	}
+	if !bytes.Equal(readKey, createdKey) || bytes.Equal(readKey, validLabKey) {
+		t.Fatalf("LoadOrCreateMasterKey used LAB_MASTER_KEY instead of <dataDir>/master.key")
+	}
+
+	// Empty dataDir with QUASARANK_MASTER_KEY unset fails naming QUASARANK_MASTER_KEY (not LAB_MASTER_KEY).
+	_, err = config.LoadOrCreateMasterKey("")
+	if err == nil || !strings.Contains(err.Error(), "QUASARANK_MASTER_KEY") || strings.Contains(err.Error(), "LAB_MASTER_KEY") {
+		t.Fatalf("LoadOrCreateMasterKey(\"\") err = %v, want error naming only QUASARANK_MASTER_KEY", err)
 	}
 }
 
-func TestLoadOrCreateMasterKey_WhitespaceLabKeyFailsClosed(t *testing.T) {
-	clearLabEnv(t)
-	dataDir := filepath.Join(t.TempDir(), "lab-state")
-	t.Setenv("LAB_MASTER_KEY", "   ")
-	_, err := config.LoadOrCreateMasterKey(dataDir)
-	if err == nil || !strings.Contains(err.Error(), "LAB_MASTER_KEY") {
-		t.Fatalf("LoadOrCreateMasterKey with blank LAB_MASTER_KEY: err = %v, want one naming LAB_MASTER_KEY", err)
+func TestConfig_PreservesQASeamMarkers(t *testing.T) {
+	exampleBytes, err := os.ReadFile(filepath.Join("..", "..", ".env.example"))
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(dataDir, "master.key")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("master.key must not be created when LAB_MASTER_KEY is blank (stat err = %v)", statErr)
+	exampleText := string(exampleBytes)
+	if strings.Contains(exampleText, "LAB_") {
+		t.Errorf(".env.example still contains legacy LAB_ marker")
+	}
+	for _, want := range []string{
+		"QUASARANK_OUTBOUND_EGRESS_MODE",
+		"QUASARANK_PAGESPEED_ENDPOINT",
+		"QUASARANK_DATAFORSEO_BASE_URL",
+		"QUASARANK_TREG_BASE_URL",
+	} {
+		if !strings.Contains(exampleText, want) {
+			t.Errorf(".env.example missing QA seam marker %q", want)
+		}
+	}
+
+	configBytes, err := os.ReadFile("config.go")
+	if err != nil {
+		t.Fatalf("read config.go: %v", err)
+	}
+	configText := string(configBytes)
+	for _, want := range []string{
+		"OUTBOUND_EGRESS_MODE",
+		`"loopback_only"`,
+		"PAGESPEED_ENDPOINT",
+		"DATAFORSEO_BASE_URL",
+		"TREG_BASE_URL",
+	} {
+		if !strings.Contains(configText, want) {
+			t.Errorf("config.go missing QA seam marker %q", want)
+		}
 	}
 }
 
@@ -1973,7 +2068,7 @@ func TestConfigLoad_GoogleOAuthLoadsAndUnknownRetiredKeysIgnored(t *testing.T) {
 	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LAB_GOOGLE_MAPS_API_KEY", gmapsSecret)
+	t.Setenv("QUASARANK_GOOGLE_MAPS_API_KEY", gmapsSecret)
 
 	cfg, err := config.Load(config.FlagOverrides{EnvFile: &envPath})
 	if err != nil {
@@ -2149,16 +2244,15 @@ func TestLoad_OutboundEgressMode_DefaultAliasTierAndNormalization(t *testing.T) 
 	}{
 		{name: "unset defaults to strict", want: config.OutboundEgressStrict},
 		{name: "public key", env: map[string]string{"QUASARANK_OUTBOUND_EGRESS_MODE": "loopback_only"}, want: config.OutboundEgressLoopbackOnly},
-		{name: "lab alias", env: map[string]string{"LAB_OUTBOUND_EGRESS_MODE": "loopback_only"}, want: config.OutboundEgressLoopbackOnly},
-		{name: "public beats lab", env: map[string]string{"QUASARANK_OUTBOUND_EGRESS_MODE": "strict", "LAB_OUTBOUND_EGRESS_MODE": "loopback_only"}, want: config.OutboundEgressStrict},
+		{name: "ignores legacy lab key", env: map[string]string{"LAB_OUTBOUND_EGRESS_MODE": "loopback_only"}, want: config.OutboundEgressStrict},
 		{name: "normalized", env: map[string]string{"QUASARANK_OUTBOUND_EGRESS_MODE": " Loopback_ONLY "}, want: config.OutboundEgressLoopbackOnly},
 		{name: "dotenv tier", dotEnv: "QUASARANK_OUTBOUND_EGRESS_MODE=loopback_only\n", want: config.OutboundEgressLoopbackOnly},
-		{name: "process beats dotenv", env: map[string]string{"LAB_OUTBOUND_EGRESS_MODE": "strict"}, dotEnv: "QUASARANK_OUTBOUND_EGRESS_MODE=loopback_only\n", want: config.OutboundEgressStrict},
+		{name: "process beats dotenv", env: map[string]string{"QUASARANK_OUTBOUND_EGRESS_MODE": "strict"}, dotEnv: "QUASARANK_OUTBOUND_EGRESS_MODE=loopback_only\n", want: config.OutboundEgressStrict},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			clearLabEnv(t)
-			t.Setenv("LAB_DATA_DIR", t.TempDir())
+			t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
@@ -2181,7 +2275,7 @@ func TestLoad_OutboundEgressMode_RejectsUnknownAndBlankValues(t *testing.T) {
 	for _, bad := range []string{"open", "permissive", "loopback-only", "loopback", "STRICTER"} {
 		t.Run(bad, func(t *testing.T) {
 			clearLabEnv(t)
-			t.Setenv("LAB_DATA_DIR", t.TempDir())
+			t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
 			t.Setenv("QUASARANK_OUTBOUND_EGRESS_MODE", bad)
 			_, err := config.Load(config.FlagOverrides{})
 			if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "outbound_egress_mode") {
@@ -2189,12 +2283,34 @@ func TestLoad_OutboundEgressMode_RejectsUnknownAndBlankValues(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"QUASARANK_OUTBOUND_EGRESS_MODE", "LAB_OUTBOUND_EGRESS_MODE"} {
-		t.Run("blank "+name, func(t *testing.T) {
+	t.Run("blank QUASARANK_OUTBOUND_EGRESS_MODE", func(t *testing.T) {
+		clearLabEnv(t)
+		t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
+		t.Setenv("QUASARANK_OUTBOUND_EGRESS_MODE", "\t ")
+		_, err := config.Load(config.FlagOverrides{})
+		if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "QUASARANK_OUTBOUND_EGRESS_MODE") {
+			t.Fatalf("Load err = %v, want ErrValidation naming QUASARANK_OUTBOUND_EGRESS_MODE", err)
+		}
+	})
+}
+
+func TestLoad_ProviderEndpointOverrides_BlankFailsClosed(t *testing.T) {
+	keys := []string{"QUASARANK_PAGESPEED_ENDPOINT", "QUASARANK_DATAFORSEO_BASE_URL", "QUASARANK_TREG_BASE_URL"}
+	for _, name := range keys {
+		t.Run("env "+name, func(t *testing.T) {
 			clearLabEnv(t)
-			t.Setenv("LAB_DATA_DIR", t.TempDir())
-			t.Setenv(name, "\t ")
+			t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
+			t.Setenv(name, " \t ")
 			_, err := config.Load(config.FlagOverrides{})
+			if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), name) {
+				t.Fatalf("Load err = %v, want ErrValidation naming %s", err, name)
+			}
+		})
+		t.Run("dotenv "+name, func(t *testing.T) {
+			clearLabEnv(t)
+			t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
+			envFile := writeTestEnvFile(t, name+"=\"  \"\n")
+			_, err := config.Load(config.FlagOverrides{EnvFile: ptr(envFile)})
 			if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), name) {
 				t.Fatalf("Load err = %v, want ErrValidation naming %s", err, name)
 			}
@@ -2202,36 +2318,9 @@ func TestLoad_OutboundEgressMode_RejectsUnknownAndBlankValues(t *testing.T) {
 	}
 }
 
-func TestLoad_ProviderEndpointOverrides_BlankFailsClosed(t *testing.T) {
-	keys := []string{"PAGESPEED_ENDPOINT", "DATAFORSEO_BASE_URL", "TREG_BASE_URL"}
-	for _, key := range keys {
-		for _, prefix := range []string{"QUASARANK_", "LAB_"} {
-			name := prefix + key
-			t.Run("env "+name, func(t *testing.T) {
-				clearLabEnv(t)
-				t.Setenv("LAB_DATA_DIR", t.TempDir())
-				t.Setenv(name, " \t ")
-				_, err := config.Load(config.FlagOverrides{})
-				if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), name) {
-					t.Fatalf("Load err = %v, want ErrValidation naming %s", err, name)
-				}
-			})
-			t.Run("dotenv "+name, func(t *testing.T) {
-				clearLabEnv(t)
-				t.Setenv("LAB_DATA_DIR", t.TempDir())
-				envFile := writeTestEnvFile(t, name+"=\"  \"\n")
-				_, err := config.Load(config.FlagOverrides{EnvFile: ptr(envFile)})
-				if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), name) {
-					t.Fatalf("Load err = %v, want ErrValidation naming %s", err, name)
-				}
-			})
-		}
-	}
-}
-
 func TestLoad_ProviderEndpointOverrides_TierAndAliasPrecedence(t *testing.T) {
 	clearLabEnv(t)
-	t.Setenv("LAB_DATA_DIR", t.TempDir())
+	t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
 	cfg, err := config.Load(config.FlagOverrides{})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -2253,9 +2342,9 @@ func TestLoad_ProviderEndpointOverrides_TierAndAliasPrecedence(t *testing.T) {
 		t.Fatalf(".env tier = %+v", cfg.External)
 	}
 
-	t.Setenv("LAB_PAGESPEED_ENDPOINT", "https://psi.dev.example/run")
+	t.Setenv("QUASARANK_PAGESPEED_ENDPOINT", "https://psi.dev.example/run")
 	t.Setenv("QUASARANK_DATAFORSEO_BASE_URL", " https://dfs-pub.example ")
-	t.Setenv("LAB_DATAFORSEO_BASE_URL", "https://dfs-lab.example")
+	t.Setenv("LAB_TREG_BASE_URL", "https://treg-legacy.example")
 	cfg, err = config.Load(config.FlagOverrides{EnvFile: ptr(envFile)})
 	if err != nil {
 		t.Fatalf("Load(process): %v", err)
@@ -2286,7 +2375,7 @@ func TestLoad_ProviderEndpointOverrides_RejectMalformedWithoutEcho(t *testing.T)
 		for _, raw := range raws {
 			t.Run(key+" "+raw, func(t *testing.T) {
 				clearLabEnv(t)
-				t.Setenv("LAB_DATA_DIR", t.TempDir())
+				t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
 				t.Setenv(key, raw)
 				_, err := config.Load(config.FlagOverrides{})
 				if !errors.Is(err, domain.ErrValidation) || !errors.Is(err, config.ErrInvalidEndpointURL) ||
@@ -2300,7 +2389,7 @@ func TestLoad_ProviderEndpointOverrides_RejectMalformedWithoutEcho(t *testing.T)
 
 func TestConfig_SafeSummary_ReportsEgressModeAndEndpoints(t *testing.T) {
 	clearLabEnv(t)
-	t.Setenv("LAB_DATA_DIR", t.TempDir())
+	t.Setenv("QUASARANK_DATA_DIR", t.TempDir())
 	t.Setenv("QUASARANK_OUTBOUND_EGRESS_MODE", "loopback_only")
 	t.Setenv("QUASARANK_PAGESPEED_ENDPOINT", "http://127.0.0.1:7819/run")
 	cfg, err := config.Load(config.FlagOverrides{})
@@ -2325,4 +2414,274 @@ func TestConfig_SafeSummary_ReportsEgressModeAndEndpoints(t *testing.T) {
 	if got := field("treg", "base_url"); got != "" {
 		t.Errorf("treg base_url = %v", got)
 	}
+}
+
+func TestLoad_DBProviderResolutionMatrix(t *testing.T) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		t.Fatalf("resolve user home dir: %v", err)
+	}
+
+	t.Run("matrix", func(t *testing.T) {
+		type testCase struct {
+			name             string
+			dotEnv           string
+			env              map[string]string
+			flags            config.FlagOverrides
+			wantProvider     string
+			wantExplicitProv string
+			wantSQLitePath   func(cfg config.Config) string
+			wantErr          bool
+			wantErrSubstr    string
+			forbidErrSubstr  string
+		}
+
+		cases := []testCase{
+			{
+				name:         "01_empty_defaults_to_sqlite",
+				wantProvider: config.DBProviderSQLite,
+				wantSQLitePath: func(cfg config.Config) string {
+					return filepath.Join(cfg.DataDir, config.DefaultSQLiteFilename)
+				},
+			},
+			{
+				name:         "02_dotenv_postgres_url_auto_selects_postgres",
+				dotEnv:       "QUASARANK_DATABASE_URL=postgres://u:canary-pw@127.0.0.1:7813/q\n",
+				wantProvider: config.DBProviderPostgres,
+			},
+			{
+				name:         "03_env_postgresql_url_auto_selects_postgres",
+				env:          map[string]string{"QUASARANK_DATABASE_URL": "postgresql://u:canary-pw@127.0.0.1:7813/q"},
+				wantProvider: config.DBProviderPostgres,
+			},
+			{
+				name:         "03b_unix_socket_postgres_triple_slash_url_passes",
+				env:          map[string]string{"QUASARANK_DATABASE_URL": "postgres:///quasarank"},
+				wantProvider: config.DBProviderPostgres,
+			},
+			{
+				name: "04_env_sqlite_uppercase_and_tilde_path",
+				env: map[string]string{
+					"QUASARANK_DB_PROVIDER": "SQLITE",
+					"QUASARANK_SQLITE_PATH": "~/seo.db",
+				},
+				wantProvider:     config.DBProviderSQLite,
+				wantExplicitProv: config.DBProviderSQLite,
+				wantSQLitePath: func(config.Config) string {
+					return filepath.Join(homeDir, "seo.db")
+				},
+			},
+			{
+				name: "05_legacy_lab_db_vars_ignored_leaves_default_sqlite",
+				env: map[string]string{
+					"LAB_DB_PROVIDER":  "postgres",
+					"LAB_DATABASE_URL": "postgres://u:canary-pw@127.0.0.1:7813/q",
+					"LAB_SQLITE_PATH":  "~/ignored-lab.db",
+				},
+				wantProvider: config.DBProviderSQLite,
+				wantSQLitePath: func(cfg config.Config) string {
+					return filepath.Join(cfg.DataDir, config.DefaultSQLiteFilename)
+				},
+			},
+			{
+				name:             "06_flag_sqlite_overrides_dotenv_postgres_url",
+				dotEnv:           "QUASARANK_DATABASE_URL=postgres://u:canary-pw@127.0.0.1:7813/q\n",
+				flags:            config.FlagOverrides{DBProvider: ptr("sqlite")},
+				wantProvider:     config.DBProviderSQLite,
+				wantExplicitProv: config.DBProviderSQLite,
+			},
+			{
+				name:             "06b_env_sqlite_overrides_dotenv_postgres_url",
+				dotEnv:           "QUASARANK_DATABASE_URL=postgres://u:canary-pw@127.0.0.1:7813/q\n",
+				env:              map[string]string{"QUASARANK_DB_PROVIDER": "sqlite"},
+				wantProvider:     config.DBProviderSQLite,
+				wantExplicitProv: config.DBProviderSQLite,
+			},
+			{
+				name:             "07_flag_postgres_url_overrides_dotenv_sqlite",
+				dotEnv:           "QUASARANK_DB_PROVIDER=sqlite\n",
+				flags:            config.FlagOverrides{DatabaseURL: ptr("postgres://u:canary-pw@127.0.0.1:7813/q")},
+				wantProvider:     config.DBProviderPostgres,
+				wantExplicitProv: config.DBProviderSQLite,
+			},
+			{
+				name:             "07b_env_postgres_url_overrides_dotenv_sqlite",
+				dotEnv:           "QUASARANK_DB_PROVIDER=sqlite\n",
+				env:              map[string]string{"QUASARANK_DATABASE_URL": "postgres://u:canary-pw@127.0.0.1:7813/q"},
+				wantProvider:     config.DBProviderPostgres,
+				wantExplicitProv: config.DBProviderSQLite,
+			},
+			{
+				name: "08_same_tier_conflict_dotenv_fails_closed_no_secret_echo",
+				dotEnv: "QUASARANK_DB_PROVIDER=sqlite\n" +
+					"QUASARANK_DATABASE_URL=postgres://u:canary-secret-99@h/db\n",
+				wantErr:         true,
+				forbidErrSubstr: "canary-secret-99",
+			},
+			{
+				name: "08b_same_tier_conflict_env_fails_closed_no_secret_echo",
+				env: map[string]string{
+					"QUASARANK_DB_PROVIDER":  "sqlite",
+					"QUASARANK_DATABASE_URL": "postgres://u:canary-secret-99@h/db",
+				},
+				wantErr:         true,
+				forbidErrSubstr: "canary-secret-99",
+			},
+			{
+				name: "09_same_tier_conflict_flags_fails_closed_no_secret_echo",
+				flags: config.FlagOverrides{
+					DBProvider:  ptr("sqlite"),
+					DatabaseURL: ptr("postgres://u:canary-secret-99@h/db"),
+				},
+				wantErr:         true,
+				forbidErrSubstr: "canary-secret-99",
+			},
+			{
+				name:    "10_postgres_provider_without_url_fails",
+				env:     map[string]string{"QUASARANK_DB_PROVIDER": "postgres"},
+				wantErr: true,
+			},
+			{
+				name: "11_postgres_provider_with_non_postgres_url_fails_no_secret_echo",
+				env: map[string]string{
+					"QUASARANK_DB_PROVIDER":  "postgres",
+					"QUASARANK_DATABASE_URL": "mysql://u:canary-secret-99@h/db",
+				},
+				wantErr:         true,
+				forbidErrSubstr: "canary-secret-99",
+			},
+			{
+				name:    "11b_single_slash_postgres_url_fails_validation",
+				env:     map[string]string{"QUASARANK_DATABASE_URL": "postgres:/foo"},
+				wantErr: true,
+			},
+			{
+				name:    "11c_single_slash_postgresql_url_fails_validation",
+				env:     map[string]string{"QUASARANK_DATABASE_URL": "postgresql:/foo"},
+				wantErr: true,
+			},
+			{
+				name: "11d_single_slash_postgres_url_with_explicit_provider_fails_validation",
+				env: map[string]string{
+					"QUASARANK_DB_PROVIDER":  "postgres",
+					"QUASARANK_DATABASE_URL": "postgres:/foo",
+				},
+				wantErr: true,
+			},
+			{
+				name:            "12_unset_provider_with_sqlite_url_hints_sqlite_path",
+				env:             map[string]string{"QUASARANK_DATABASE_URL": "sqlite:///tmp/a.db"},
+				wantErr:         true,
+				wantErrSubstr:   "QUASARANK_SQLITE_PATH",
+				forbidErrSubstr: "/tmp/a.db",
+			},
+			{
+				name:    "13_unknown_provider_fails",
+				env:     map[string]string{"QUASARANK_DB_PROVIDER": "mysql"},
+				wantErr: true,
+			},
+			{
+				name:    "14a_blank_env_sqlite_path_fails",
+				env:     map[string]string{"QUASARANK_SQLITE_PATH": "   "},
+				wantErr: true,
+			},
+			{
+				name:    "14b_blank_flag_sqlite_path_fails",
+				flags:   config.FlagOverrides{SQLitePath: ptr("  ")},
+				wantErr: true,
+			},
+			{
+				name:    "14c_empty_flag_sqlite_path_fails",
+				flags:   config.FlagOverrides{SQLitePath: ptr("")},
+				wantErr: true,
+			},
+			{
+				name:    "14d_blank_env_db_provider_fails",
+				env:     map[string]string{"QUASARANK_DB_PROVIDER": "   "},
+				wantErr: true,
+			},
+			{
+				name:    "14e_blank_flag_db_provider_fails",
+				flags:   config.FlagOverrides{DBProvider: ptr("   ")},
+				wantErr: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				clearLabEnv(t)
+				dataDir := t.TempDir()
+				flags := tc.flags
+				if flags.DataDir == nil {
+					flags.DataDir = ptr(dataDir)
+				}
+				if tc.dotEnv != "" {
+					flags.EnvFile = ptr(writeTestEnvFile(t, tc.dotEnv))
+				}
+				for k, v := range tc.env {
+					t.Setenv(k, v)
+				}
+
+				cfg, err := config.Load(flags)
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("Load() succeeded (provider=%q), want ErrValidation", cfg.EffectiveDBProvider())
+					}
+					if !errors.Is(err, domain.ErrValidation) {
+						t.Fatalf("Load() err = %v, want errors.Is(..., domain.ErrValidation)", err)
+					}
+					if tc.wantErrSubstr != "" && !strings.Contains(err.Error(), tc.wantErrSubstr) {
+						t.Errorf("Load() err = %q, want substring %q", err.Error(), tc.wantErrSubstr)
+					}
+					if tc.forbidErrSubstr != "" && strings.Contains(err.Error(), tc.forbidErrSubstr) {
+						t.Fatalf("Load() err leaked sensitive substring %q: %q", tc.forbidErrSubstr, err.Error())
+					}
+					return
+				}
+
+				if err != nil {
+					t.Fatalf("Load() unexpected error: %v", err)
+				}
+				if got := cfg.EffectiveDBProvider(); got != tc.wantProvider {
+					t.Errorf("EffectiveDBProvider() = %q, want %q", got, tc.wantProvider)
+				}
+				if tc.wantExplicitProv != "" && cfg.DBProvider != tc.wantExplicitProv {
+					t.Errorf("cfg.DBProvider = %q, want %q", cfg.DBProvider, tc.wantExplicitProv)
+				}
+				if tc.wantSQLitePath != nil {
+					wantPath := tc.wantSQLitePath(cfg)
+					if got := cfg.EffectiveSQLitePath(); got != wantPath {
+						t.Errorf("EffectiveSQLitePath() = %q, want %q", got, wantPath)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("15_safe_summary_reports_db_provider_and_sqlite_path_without_leaking_password", func(t *testing.T) {
+		clearLabEnv(t)
+		dataDir := t.TempDir()
+		customSQLite := filepath.Join(dataDir, "custom.db")
+		t.Setenv("QUASARANK_DATABASE_URL", "postgres://u:canary-db-pass-99@127.0.0.1:7813/quasarank")
+		t.Setenv("QUASARANK_SQLITE_PATH", customSQLite)
+
+		cfg, err := config.Load(config.FlagOverrides{DataDir: ptr(dataDir)})
+		if err != nil {
+			t.Fatalf("Load() failed: %v", err)
+		}
+		summary := cfg.SafeSummary()
+		if summary["db_provider"] != config.DBProviderPostgres {
+			t.Errorf("SafeSummary()[db_provider] = %v, want %q", summary["db_provider"], config.DBProviderPostgres)
+		}
+		if summary["sqlite_path"] != customSQLite {
+			t.Errorf("SafeSummary()[sqlite_path] = %v, want %q", summary["sqlite_path"], customSQLite)
+		}
+		raw, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatalf("marshal SafeSummary: %v", err)
+		}
+		if strings.Contains(string(raw), "canary-db-pass-99") {
+			t.Fatalf("SafeSummary leaked DatabaseURL password: %s", string(raw))
+		}
+	})
 }

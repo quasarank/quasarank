@@ -26,7 +26,6 @@ import (
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -635,7 +634,7 @@ func (p *lighthousePhaseRun) storeRawReport(raw []byte, pageID, strategy string,
 	if p.r.cache == nil {
 		return
 	}
-	sanitized := postgres.SanitizeNULBytes(raw)
+	sanitized := domain.SanitizeNULBytes(raw)
 	cacheKey := fmt.Sprintf("site-audit/%s/%s/%s-%s.json", p.in.ProjectID, p.in.AuditID, pageID, strategy)
 	if err := p.r.cache.Set(LighthouseCacheNamespace, cacheKey, LighthouseCacheSchemaVersion, LighthouseCacheTTL, json.RawMessage(sanitized)); err != nil {
 		p.r.logger.Warn("audit: lighthouse report cache write failed", "audit_id", p.in.AuditID, "page_id", pageID, "strategy", strategy, "err", err)
@@ -884,7 +883,7 @@ func scrubLighthouseSecrets(msg string, secrets []string) string {
 			}
 		}
 	}
-	return truncateRunes(postgres.SanitizeNUL(out), lighthouseErrorMaxRunes)
+	return truncateRunes(domain.SanitizeNUL(out), lighthouseErrorMaxRunes)
 }
 
 // --- Local Lighthouse CLI ---

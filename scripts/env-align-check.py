@@ -6,6 +6,7 @@ Violations name only <file>:<line> and key names, never values.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import re
 import stat
@@ -14,7 +15,7 @@ from pathlib import Path
 
 ACTIVE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 COMMENTED = re.compile(r"^\s*#\s*([A-Z][A-Z0-9_]*)=")
-UNDECLARED = "undeclared key {key}; declare in .env.example first or migrate to canonical QUASARANK_* name"
+UNDECLARED = "undeclared key {key}; declare in .env.example first (only canonical QUASARANK_* keys are supported)"
 
 
 def _lines(text: str) -> list[str]:
@@ -42,20 +43,46 @@ def declared_keys(text: str, name: str) -> tuple[set[str], list[str]]:
 
 def check_env_local(path: Path, declared: set[str]) -> list[str]:
     try:
-        st = os.lstat(path)
+        lst = os.lstat(path)
     except OSError as e:
         return [f"{path}: unreadable ({e.strerror})"]
-    if stat.S_ISLNK(st.st_mode):
+    if stat.S_ISLNK(lst.st_mode):
         return [f"{path}: must be a regular file, not a symlink"]
-    if not stat.S_ISREG(st.st_mode):
+    if not stat.S_ISREG(lst.st_mode):
         return [f"{path}: must be a regular file"]
     violations: list[str] = []
-    if os.name == "posix" and stat.S_IMODE(st.st_mode) != 0o600:
-        violations.append(f"{path}: mode 0{stat.S_IMODE(st.st_mode):o}, want 0600")
-    try:
-        raw = Path(path).read_bytes()
-    except OSError as e:
-        return violations + [f"{path}: unreadable ({e.strerror})"]
+    if os.name == "posix":
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(path, flags)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return [f"{path}: must be a regular file, not a symlink"]
+            if e.errno == errno.EISDIR:
+                return [f"{path}: must be a regular file"]
+            if stat.S_IMODE(lst.st_mode) != 0o600:
+                violations.append(f"{path}: mode 0{stat.S_IMODE(lst.st_mode):o}, want 0600")
+            return violations + [f"{path}: unreadable ({e.strerror})"]
+        try:
+            st = os.fstat(fd)
+        except OSError as e:
+            os.close(fd)
+            return violations + [f"{path}: unreadable ({e.strerror})"]
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return [f"{path}: must be a regular file"]
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            violations.append(f"{path}: mode 0{stat.S_IMODE(st.st_mode):o}, want 0600")
+        try:
+            with os.fdopen(fd, "rb") as f:
+                raw = f.read()
+        except OSError as e:
+            return violations + [f"{path}: unreadable ({e.strerror})"]
+    else:
+        try:
+            raw = Path(path).read_bytes()
+        except OSError as e:
+            return violations + [f"{path}: unreadable ({e.strerror})"]
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:

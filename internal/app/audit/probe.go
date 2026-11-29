@@ -14,7 +14,6 @@ import (
 
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 )
 
 const (
@@ -45,7 +44,7 @@ func NormalizeAndValidateStartURL(
 	allowLoopback bool,
 	lookupHostIPs func(ctx context.Context, host string) ([]netip.Addr, error),
 ) (string, error) {
-	trimmed := strings.TrimSpace(postgres.SanitizeNUL(raw))
+	trimmed := strings.TrimSpace(domain.SanitizeNUL(raw))
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: startUrl is required", domain.ErrValidation)
 	}

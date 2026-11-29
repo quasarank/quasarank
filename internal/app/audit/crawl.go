@@ -17,7 +17,6 @@ import (
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
-	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/provider"
 )
 
@@ -718,7 +717,7 @@ func (s *Service) crawlOnePage(ctx context.Context, in crawlOnePageInput) (*Craw
 
 	// Cache bounded <=32 KiB HTML snippet + headers when audit.page_analyzer_ext is enabled.
 	if in.cacheSnippets && res.IsHTML && res.FetchClass == domain.FetchClassOK && res.StatusCode >= 200 && res.StatusCode < 300 {
-		snippet := boundUTF8Bytes(postgres.SanitizeNUL(string(body)), MaxExtHTMLSnippetBytes)
+		snippet := boundUTF8Bytes(domain.SanitizeNUL(string(body)), MaxExtHTMLSnippetBytes)
 		hdrs := flattenResponseHeaders(fetched.headers)
 		key := fmt.Sprintf("%s/%s", in.auditID.String(), res.ID)
 		_ = s.cache.Set(
@@ -1065,7 +1064,7 @@ func validateRenderedHTML(requestedURL string, res domain.PageRenderResult) (str
 	if strings.TrimSpace(res.HTML) == "" {
 		return "", errors.New("rendered HTML is empty")
 	}
-	return boundUTF8Bytes(postgres.SanitizeNUL(res.HTML), MaxHTMLBytes), nil
+	return boundUTF8Bytes(domain.SanitizeNUL(res.HTML), MaxHTMLBytes), nil
 }
 
 func snippetPrefix(body []byte, maxBytes int) string {
@@ -1090,7 +1089,7 @@ func flattenResponseHeaders(h http.Header) map[string]string {
 }
 
 func truncateProgressTitle(s string) string {
-	trimmed := strings.TrimSpace(postgres.SanitizeNUL(s))
+	trimmed := strings.TrimSpace(domain.SanitizeNUL(s))
 	if utf8.RuneCountInString(trimmed) <= MaxProgressTitleChars {
 		return trimmed
 	}

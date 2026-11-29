@@ -21,10 +21,14 @@ import (
 
 	"github.com/quasarank/quasarank/internal/app/audit"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
+	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
+	"github.com/quasarank/quasarank/internal/provider"
 )
 
 // auditToolsFixture wires the default registry over the real test database.
@@ -41,8 +45,8 @@ type auditToolsFixture struct {
 func newAuditToolsFixture(t *testing.T, allowLoopback bool) *auditToolsFixture {
 	t.Helper()
 	pool := openMCPTestPool(t)
-	projSvc := projects.NewService(projects.NewPostgresRepository(pool))
-	ctxSvc := projctx.NewService(pool, projSvc)
+	projSvc := projects.NewService(postgres.NewProjectRepository(pool))
+	ctxSvc := projctx.NewService(postgres.NewContextStore(pool), projSvc)
 	repo := postgres.NewAuditRepository(pool)
 	guard := netguard.New()
 	if allowLoopback {
@@ -879,5 +883,147 @@ func TestAuditTools_RunSiteAudit_SSRFTargetsBlocked(t *testing.T) {
 	list := f.invokeOK(t, "list_site_audits", fmt.Sprintf(`{"projectId":%q}`, p.ID))
 	if list.Text != "No site audits in this project." {
 		t.Fatalf("blocked runs created audits: %q", list.Text)
+	}
+}
+
+func TestAuditTools_SQLiteEndToEndLifecycleAndParity(t *testing.T) {
+	bundle, _ := openMCPSQLiteBundle(t)
+
+	body := strings.Repeat("SQLite MCP site audit fixture content for B2B SaaS SEO verification. ", 15)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><head><title>SQLite Home</title></head><body><h1>SQLite Home</h1><p>%s</p><a href="/no-title">No Title</a></body></html>`, body)
+		case "/no-title":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta name="description" content="Missing title page."></head><body><p>%s</p><a href="/">Home</a></body></html>`, body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(site.Close)
+
+	projSvc := projects.NewService(bundle.Projects)
+	ctxSvc := projctx.NewService(bundle.Context, projSvc)
+	engine := jobs.NewEngine(bundle.Jobs, nil, jobs.EngineConfig{
+		Concurrency:          2,
+		PollInterval:         25 * time.Millisecond,
+		WatchdogInterval:     time.Hour,
+		ScheduleTickInterval: time.Hour,
+	})
+	providerReg, err := provider.NewRegistry(config.DefaultConfig().APISwap, provider.LocalImplementations{})
+	if err != nil {
+		t.Fatalf("provider.NewRegistry: %v", err)
+	}
+	cache := filecache.New(t.TempDir())
+	auditSvc := audit.NewService(audit.ServiceOptions{
+		Repo:             bundle.Audits,
+		Projects:         projSvc,
+		JobsEngine:       engine,
+		Cache:            cache,
+		NetGuard:         netguard.NewTestClientAllowLoopback(netguard.WithTimeout(10 * time.Second)),
+		RegistryProvider: func() *provider.Registry { return providerReg },
+		AllowLoopback:    true,
+		Logger:           slog.New(slog.DiscardHandler),
+	})
+	if err := engine.Register(audit.NewSiteAuditJob(auditSvc)); err != nil {
+		t.Fatalf("register site_audit: %v", err)
+	}
+	engCtx, cancelEng := context.WithCancel(context.Background())
+	if err := engine.Start(engCtx); err != nil {
+		t.Fatalf("engine.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancelEng()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := engine.Shutdown(shutCtx); err != nil {
+			t.Errorf("engine.Shutdown: %v", err)
+		}
+	})
+
+	logs := &bytes.Buffer{}
+	reg, err := NewDefaultRegistry(ToolDeps{
+		ProjectToolDeps: ProjectToolDeps{Projects: projSvc, Context: ctxSvc},
+		AuditToolDeps:   AuditToolDeps{Audits: auditSvc},
+		Logger:          newCapturingLogger(logs),
+	})
+	if err != nil {
+		t.Fatalf("NewDefaultRegistry: %v", err)
+	}
+	invoke := func(tool, args string) ToolOutput {
+		t.Helper()
+		out, err := reg.Invoke(mcpCallerCtx(), tool, json.RawMessage(args))
+		if err != nil {
+			t.Fatalf("Invoke(%s): protocol error %v", tool, err)
+		}
+		return out
+	}
+	invokeOK := func(tool, args string) ToolOutput {
+		t.Helper()
+		out := invoke(tool, args)
+		if out.IsError {
+			t.Fatalf("Invoke(%s) IsError: %s", tool, out.Text)
+		}
+		return out
+	}
+
+	projA := createMCPTestProject(t, nil, projSvc, "SQLite Audit A")
+	projB := createMCPTestProject(t, nil, projSvc, "SQLite Audit B")
+	pidA, pidB := projA.ID.String(), projB.ID.String()
+
+	// 1. run_site_audit -> poll get_audit_status until completed.
+	started := invokeOK("run_site_audit", fmt.Sprintf(`{"projectId":%q,"url":%q,"maxPages":10,"runLighthouse":false}`, pidA, site.URL+"/"))
+	startSC := wireMap(t, started.StructuredContent)
+	aid, _ := startSC["auditId"].(string)
+	if aid == "" {
+		t.Fatalf("run_site_audit missing auditId: %v", startSC)
+	}
+
+	deadline := time.Now().Add(30 * time.Second)
+	var finalStatus map[string]any
+	for {
+		st := invokeOK("get_audit_status", fmt.Sprintf(`{"projectId":%q,"auditId":%q}`, pidA, aid))
+		finalStatus = wireMap(t, st.StructuredContent)
+		if finalStatus["status"] != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("SQLite audit %s did not finish in 30s: %v", aid, finalStatus)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if finalStatus["status"] != "completed" {
+		t.Fatalf("SQLite audit status = %v, want completed", finalStatus)
+	}
+
+	// 2. list_site_audits, get_audit_pages, get_audit_issues.
+	listed := wireMap(t, invokeOK("list_site_audits", fmt.Sprintf(`{"projectId":%q}`, pidA)).StructuredContent)
+	if listed["totalCount"] != float64(1) {
+		t.Fatalf("list_site_audits totalCount = %v, want 1", listed["totalCount"])
+	}
+	pages := wireMap(t, invokeOK("get_audit_pages", fmt.Sprintf(`{"projectId":%q,"auditId":%q}`, pidA, aid)).StructuredContent)
+	if pages["totalCount"] != float64(2) {
+		t.Fatalf("get_audit_pages totalCount = %v, want 2", pages["totalCount"])
+	}
+	issues := wireMap(t, invokeOK("get_audit_issues", fmt.Sprintf(`{"projectId":%q,"auditId":%q}`, pidA, aid)).StructuredContent)
+	if int(issues["totalCount"].(float64)) < 1 {
+		t.Fatalf("get_audit_issues totalCount = %v, want >= 1", issues["totalCount"])
+	}
+
+	// 3. Cross-project isolation returns not_found.
+	cross := invoke("get_audit_status", fmt.Sprintf(`{"projectId":%q,"auditId":%q}`, pidB, aid))
+	if code := errorCode(t, cross); code != "not_found" {
+		t.Fatalf("cross-project get_audit_status code = %q, want not_found", code)
+	}
+
+	// 4. delete_site_audit removes audit and subsequent read returns not_found.
+	del := wireMap(t, invokeOK("delete_site_audit", fmt.Sprintf(`{"projectId":%q,"auditId":%q}`, pidA, aid)).StructuredContent)
+	if del["deleted"] != true || del["auditId"] != aid {
+		t.Fatalf("delete_site_audit = %v", del)
+	}
+	if code := errorCode(t, invoke("get_audit_status", fmt.Sprintf(`{"projectId":%q,"auditId":%q}`, pidA, aid))); code != "not_found" {
+		t.Fatalf("post-delete get_audit_status code = %q, want not_found", code)
 	}
 }

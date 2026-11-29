@@ -20,3 +20,6 @@ __pycache__/
 .worktrees/
 .idea/
 .vscode/
+*.db
+*.db-wal
+*.db-shm
