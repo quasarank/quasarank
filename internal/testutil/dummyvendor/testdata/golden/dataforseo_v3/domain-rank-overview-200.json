@@ -1,0 +1,52 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "domain-rank-overview-200",
+  "provenance": "DataForSEO v3 dataforseo_labs/google/domain_rank_overview/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/domain_rank_overview/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": ["0.target"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.01212,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000001",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.01212,
+          "path": ["v3", "dataforseo_labs", "google", "domain_rank_overview", "live"],
+          "result_count": 1,
+          "data": {"target": "example.com", "location_code": 2840, "language_code": "en"},
+          "result": [
+            {
+              "target": "example.com",
+              "total_count": 1,
+              "items_count": 1,
+              "items": [
+                {
+                  "metrics": {
+                    "organic": {"count": 1420, "etv": 28500.5}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

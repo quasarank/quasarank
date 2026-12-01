@@ -2,8 +2,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import {
   subscribeEvents,
+  type AIVisProgressEvent,
+  type AIVisTrackerState,
   type AuditProgressEvent,
   type AuditSummary,
+  type GetAIVisRunResponse,
   type JobDetailResponse,
   type JobEventName,
   type JobEventPayload,
@@ -178,6 +181,97 @@ export function useJobEventStream(enabled: boolean): JobEventStreamState {
       }
     };
 
+    const handleAIVisProgress = (payload: AIVisProgressEvent) => {
+      const isFinalOrBackfill =
+        payload.status === 'completed' ||
+        payload.status === 'partial' ||
+        payload.status === 'failed' ||
+        payload.phase === 'finalize_initial' ||
+        payload.phase === 'late_read' ||
+        payload.phase === 'done';
+
+      queryClient.setQueryData<AIVisProgressEvent>(
+        ['aivis', payload.project_id, 'live-progress'],
+        payload,
+      );
+
+      let matchedCachedRun = false;
+
+      queryClient.setQueryData<AIVisTrackerState>(
+        ['aivis', payload.project_id, 'tracker'],
+        (current) => {
+          if (!current) {
+            return current;
+          }
+          let changed = false;
+          const nextRuns = current.recent_runs.map((run) => {
+            if (run.id !== payload.run_id) {
+              return run;
+            }
+            matchedCachedRun = true;
+            changed = true;
+            return {
+              ...run,
+              status: payload.status,
+              expected_count: payload.expected,
+              answered_count: payload.answered,
+              no_answer_count: payload.no_answer,
+              failed_count: payload.failed,
+              pending_count: payload.pending,
+              engine_counts: payload.engine_counts,
+              evaluator_degraded: payload.evaluator_degraded,
+              late_read_deadline_at: payload.late_read_deadline_at,
+              completed_at:
+                payload.status === 'queued' || payload.status === 'running'
+                  ? run.completed_at
+                  : (run.completed_at ?? payload.updated_at),
+            };
+          });
+          return changed ? { ...current, recent_runs: nextRuns } : current;
+        },
+      );
+
+      queryClient.setQueryData<GetAIVisRunResponse>(
+        ['aivis', payload.project_id, 'run', payload.run_id],
+        (current) => {
+          if (!current) {
+            return current;
+          }
+          return {
+            ...current,
+            run: {
+              ...current.run,
+              status: payload.status,
+              expected_count: payload.expected,
+              answered_count: payload.answered,
+              no_answer_count: payload.no_answer,
+              failed_count: payload.failed,
+              pending_count: payload.pending,
+              engine_counts: payload.engine_counts,
+              evaluator_degraded: payload.evaluator_degraded,
+              late_read_deadline_at: payload.late_read_deadline_at,
+              completed_at:
+                payload.status === 'queued' || payload.status === 'running'
+                  ? current.run.completed_at
+                  : (current.run.completed_at ?? payload.updated_at),
+            },
+          };
+        },
+      );
+
+      if (!matchedCachedRun || isFinalOrBackfill) {
+        void queryClient.invalidateQueries({ queryKey: ['aivis', payload.project_id, 'tracker'] });
+      }
+      if (isFinalOrBackfill) {
+        void queryClient.invalidateQueries({
+          queryKey: ['aivis', payload.project_id, 'run', payload.run_id],
+        });
+        void queryClient.invalidateQueries({ queryKey: ['aivis', payload.project_id, 'results'] });
+        void queryClient.invalidateQueries({ queryKey: ['aivis', payload.project_id, 'trend'] });
+        void queryClient.invalidateQueries({ queryKey: ['aivis', payload.project_id, 'sources'] });
+      }
+    };
+
     return subscribeEvents(
       (nextStatus) => {
         setSseStatus(nextStatus);
@@ -194,6 +288,7 @@ export function useJobEventStream(enabled: boolean): JobEventStreamState {
         },
         onJobEvent: handleJobEvent,
         onAuditProgress: handleAuditProgress,
+        onAIVisProgress: handleAIVisProgress,
       },
     );
   }, [enabled, queryClient]);

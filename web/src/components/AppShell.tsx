@@ -7,7 +7,11 @@ import {
   Compass,
   FileSearch,
   FolderKanban,
+  Globe,
+  KeyRound,
+  Link2,
   Plus,
+  Sparkles,
 } from 'lucide-react';
 import {
   createContext,
@@ -224,8 +228,16 @@ export function AppShell() {
     if (location.pathname.startsWith('/projects/')) {
       if (location.pathname.includes('/context')) {
         void navigate(`/projects/${nextId}/context`);
+      } else if (/^\/projects\/[^/]+\/keywords(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/keywords`);
+      } else if (/^\/projects\/[^/]+\/domain(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/domain`);
       } else if (/^\/projects\/[^/]+\/audits?(?:\/|$)/.test(location.pathname)) {
         void navigate(`/projects/${nextId}/audits`);
+      } else if (/^\/projects\/[^/]+\/backlinks(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/backlinks`);
+      } else if (/^\/projects\/[^/]+\/ai-visibility(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/ai-visibility`);
       }
     }
   }
@@ -278,7 +290,13 @@ export function AppShell() {
   );
 
   const contextRoute = activeProject ? `/projects/${activeProject.id}/context` : '/onboarding';
+  const keywordsRoute = activeProject ? `/projects/${activeProject.id}/keywords` : '/onboarding';
+  const domainRoute = activeProject ? `/projects/${activeProject.id}/domain` : '/onboarding';
   const auditsRoute = activeProject ? `/projects/${activeProject.id}/audits` : '/onboarding';
+  const backlinksRoute = activeProject ? `/projects/${activeProject.id}/backlinks` : '/onboarding';
+  const aiVisibilityRoute = activeProject
+    ? `/projects/${activeProject.id}/ai-visibility`
+    : '/onboarding';
 
   const sseDotClass =
     sseStatus === 'connected'
@@ -373,10 +391,38 @@ export function AppShell() {
               </span>
             </NavLink>
 
+            <NavLink to={keywordsRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
+                <span>Keywords</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={domainRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <Globe className="h-4 w-4" aria-hidden="true" />
+                <span>Domain Overview</span>
+              </span>
+            </NavLink>
+
             <NavLink to={auditsRoute} className={navLinkClass}>
               <span className="flex items-center gap-2.5">
                 <FileSearch className="h-4 w-4" aria-hidden="true" />
                 <span>Site Audit</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={backlinksRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <Link2 className="h-4 w-4" aria-hidden="true" />
+                <span>Backlinks</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={aiVisibilityRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                <span>AI Visibility</span>
               </span>
             </NavLink>
 

@@ -143,7 +143,7 @@ func (w *WidgetStore) Display(ctx context.Context, tool, projectID, resultID str
 		Text:              "Showing the saved Quasarank results.",
 		StructuredContent: map[string]any{"displayed": true, "resultId": resultID},
 		WidgetResourceURI: MCPWidgetURI,
-		Meta:              map[string]any{"projectId": pid.String(), "openSeoWidget": snapshot},
+		Meta:              map[string]any{"projectId": pid.String(), "quasarankWidget": snapshot},
 	}, nil
 }
 

@@ -1,0 +1,151 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "labs-ranked-keywords-200",
+  "provenance": "DataForSEO v3 dataforseo_labs/google/ranked_keywords/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/ranked_keywords/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": ["0.target", "0.location_code", "0.language_code"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.01224,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000201",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.01224,
+          "path": ["v3", "dataforseo_labs", "google", "ranked_keywords", "live"],
+          "result_count": 1,
+          "data": {
+            "target": "example.com",
+            "location_code": 2840,
+            "language_code": "en",
+            "limit": 50
+          },
+          "result": [
+            {
+              "se_type": "google",
+              "target": "example.com",
+              "location_code": 2840,
+              "language_code": "en",
+              "total_count": 2,
+              "items_count": 2,
+              "metrics": {
+                "organic": {
+                  "count": 2,
+                  "etv": 1480.5
+                }
+              },
+              "items": [
+                {
+                  "se_type": "google",
+                  "keyword_data": {
+                    "se_type": "google",
+                    "keyword": "b2b saas analytics platform",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "keyword_info": {
+                      "search_volume": 4400,
+                      "cpc": 14.5,
+                      "competition": 0.68,
+                      "monthly_searches": [
+                        {"year": 2026, "month": 10, "search_volume": 4400},
+                        {"year": 2026, "month": 9, "search_volume": 4100}
+                      ]
+                    },
+                    "keyword_properties": {
+                      "keyword_difficulty": 58
+                    },
+                    "search_intent_info": {
+                      "main_intent": "commercial"
+                    }
+                  },
+                  "ranked_serp_element": {
+                    "se_type": "google",
+                    "serp_item": {
+                      "type": "organic",
+                      "rank_group": 2,
+                      "rank_absolute": 2,
+                      "domain": "example.com",
+                      "title": "B2B SaaS Analytics Platform | Example",
+                      "url": "https://example.com/pricing",
+                      "relative_url": "/pricing",
+                      "etv": 920.5,
+                      "estimated_paid_traffic_cost": 13347.25,
+                      "rank_changes": {
+                        "previous_rank_absolute": 4,
+                        "is_new": false,
+                        "is_up": true,
+                        "is_down": false
+                      }
+                    },
+                    "serp_item_types": ["organic", "people_also_ask", "related_searches"]
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "keyword_data": {
+                    "se_type": "google",
+                    "keyword": "b2b seo strategy guide",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "keyword_info": {
+                      "search_volume": 2900,
+                      "cpc": 9.8,
+                      "competition": 0.54,
+                      "monthly_searches": [
+                        {"year": 2026, "month": 10, "search_volume": 2900},
+                        {"year": 2026, "month": 9, "search_volume": 2700}
+                      ]
+                    },
+                    "keyword_properties": {
+                      "keyword_difficulty": 44
+                    },
+                    "search_intent_info": {
+                      "main_intent": "informational"
+                    }
+                  },
+                  "ranked_serp_element": {
+                    "se_type": "google",
+                    "serp_item": {
+                      "type": "featured_snippet",
+                      "rank_group": 1,
+                      "rank_absolute": 1,
+                      "domain": "example.com",
+                      "title": "B2B SEO Strategy Guide for SaaS Teams",
+                      "url": "https://example.com/blog/b2b-seo",
+                      "relative_url": "/blog/b2b-seo",
+                      "etv": 560.0,
+                      "estimated_paid_traffic_cost": 5488.0,
+                      "rank_changes": {
+                        "previous_rank_absolute": 3,
+                        "is_new": false,
+                        "is_up": true,
+                        "is_down": false
+                      }
+                    },
+                    "serp_item_types": ["featured_snippet", "organic", "people_also_ask"]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

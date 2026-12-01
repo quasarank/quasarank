@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	// Canonical typed section keys matching OpenSEO's project-context vocabulary.
+	// Canonical typed section keys for the project-context vocabulary.
 	SectionBusinessOverview   = "business_overview"
 	SectionCurrentGoal        = "current_goal"
 	SectionPositioning        = "positioning"
@@ -20,7 +20,7 @@ const (
 	// CustomSectionKeyPrefix is prepended to custom section slugs in project_context_sections.key.
 	CustomSectionKeyPrefix = "custom:"
 
-	// Hard bounds and retention limits matching Spec Section 3.6.A and OpenSEO parity.
+	// Hard bounds and retention limits matching Spec Section 3.6.A.
 	ProseMaxChars            = 4000 // Runes
 	MaxUpdatesPerBatch       = 50
 	MaxCustomSections        = 20

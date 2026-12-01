@@ -28,3 +28,15 @@ description = "Synthetic OpenRouter key canary in the testdb resolver test"
 condition = "AND"
 paths = ['''(^|/)internal/testutil/testdb_test\.go$''']
 regexes = ['''canary-secret-0451''']
+
+[[allowlists]]
+description = "Synthetic DataForSEO password canary in the domain intelligence API test"
+condition = "AND"
+paths = ['''(^|/)internal/transport/http/domainintel_test\.go$''']
+regexes = ['''di-canary-pass-776655''']
+
+[[allowlists]]
+description = "Synthetic DataForSEO password canary in the backlinks API test"
+condition = "AND"
+paths = ['''(^|/)internal/transport/http/backlinks_test\.go$''']
+regexes = ['''bl-canary-pass-554433''']

@@ -1,0 +1,108 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "serp-organic-task-get-200",
+  "provenance": "DataForSEO v3 serp/google/organic/task_get/advanced reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v3/serp/google/organic/task_get/advanced/01010101-0000-0000-0000-000000000201",
+    "headers": {
+      "Authorization": "Basic *",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000201",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0,
+          "path": [
+            "v3",
+            "serp",
+            "google",
+            "organic",
+            "task_get",
+            "advanced",
+            "01010101-0000-0000-0000-000000000201"
+          ],
+          "result_count": 1,
+          "data": {
+            "keyword": "b2b crm software",
+            "location_code": 2840,
+            "language_code": "en",
+            "device": "desktop",
+            "os": "windows",
+            "depth": 10
+          },
+          "result": [
+            {
+              "keyword": "b2b crm software",
+              "type": "organic",
+              "location_code": 2840,
+              "language_code": "en",
+              "items_count": 5,
+              "items": [
+                {
+                  "type": "ai_overview",
+                  "rank_group": 1,
+                  "rank_absolute": 1,
+                  "title": "AI Overview",
+                  "description": "Summary of enterprise B2B CRM platforms."
+                },
+                {
+                  "type": "organic",
+                  "rank_group": 1,
+                  "rank_absolute": 2,
+                  "domain": "www.acme.example.com",
+                  "title": "Acme B2B CRM Platform",
+                  "url": "https://www.acme.example.com/crm",
+                  "breadcrumb": "https://www.acme.example.com \u203a crm",
+                  "description": "Revenue pipeline management for SaaS teams."
+                },
+                {
+                  "type": "organic",
+                  "rank_group": 2,
+                  "rank_absolute": 3,
+                  "domain": "alpha.example.org",
+                  "title": "Alpha Enterprise CRM",
+                  "url": "https://alpha.example.org/platform",
+                  "breadcrumb": "https://alpha.example.org \u203a platform",
+                  "description": "B2B account intelligence and deal forecasting."
+                },
+                {
+                  "type": "people_also_ask",
+                  "rank_group": 1,
+                  "rank_absolute": 4,
+                  "title": "People also ask",
+                  "description": "What is the best B2B CRM for SaaS?"
+                },
+                {
+                  "type": "organic",
+                  "rank_group": 3,
+                  "rank_absolute": 5,
+                  "domain": "beta.example.net",
+                  "title": "Beta Sales Operations Suite",
+                  "url": "https://beta.example.net/sales-ops",
+                  "breadcrumb": "https://beta.example.net \u203a sales-ops",
+                  "description": "Automated lead routing and enterprise CRM."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

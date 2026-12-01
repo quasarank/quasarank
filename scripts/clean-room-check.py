@@ -73,16 +73,10 @@ SECRET = re.compile(
 URL = re.compile("https?" + "://")
 EMOJI = re.compile("[\U0001F300-\U0001FAFF\\u2600-\\u27BF]")
 BRAND = _alt(
-    "open" + "seo-go",
-    "lab-" + "openseo",
-    "open" + "seo-inline-widget",
-    "Open" + "SEO Local",
-    "Open" + "SEO Widget",
-    "Open" + "SEO-Local",
-    "Open" + "SEO Offline Widget",
     "open" + "quasar",
     "Open" + "Quasar",
 )
+UPSTREAM_NAME = re.compile("open" + r"(?:[-_]+|\s+)?" + "seo", re.IGNORECASE)
 B2C = _alt(
     "shop" + "ify",
     "shop" + "ify_password",
@@ -116,6 +110,7 @@ SKIP_DIR_NAMES = {
 SKIP_PREFIXES = ("web/node_modules", "bin", "tmp", "internal/ui/dist")
 SKIP_FILES = {".env.local", "web/package-lock.json"}
 EMOJI_EXEMPT = ("internal/ui/widget/", "internal/ui/report-widgets/")
+NOTICE_EXEMPT = {"NOTICE", "plugins/NOTICE"}
 
 
 def _under(rel, prefix):
@@ -225,6 +220,8 @@ def scan(root: Path) -> list[str]:
                     hits.append(("emoji", "emoji code point"))
                 if not test_file and BRAND.search(line):
                     hits.append(("brand", "legacy brand identifier"))
+                if rel not in NOTICE_EXEMPT and UPSTREAM_NAME.search(line):
+                    hits.append(("brand", "forbidden upstream identifier"))
                 if not test_file and name != "NOTICE" and B2C.search(line):
                     hits.append(("b2c", "e-commerce or B2C identifier"))
                 if pin:

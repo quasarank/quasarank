@@ -64,12 +64,26 @@ func TestMCPCLI_StdioServesOnlyJSONRPCOnStdout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tools/list: %v", err)
 	}
-	if len(tools.Tools) != 11 {
-		names := make([]string, 0, len(tools.Tools))
-		for _, tool := range tools.Tools {
-			names = append(names, tool.Name)
+	toolNames := make(map[string]bool, len(tools.Tools))
+	names := make([]string, 0, len(tools.Tools))
+	for _, tool := range tools.Tools {
+		toolNames[tool.Name] = true
+		names = append(names, tool.Name)
+	}
+	if len(tools.Tools) < 11 {
+		t.Fatalf("tools/list returned %d tools, want at least 11: %v", len(tools.Tools), names)
+	}
+	for _, want := range []string{
+		"list_projects", "create_project", "get_project_context", "update_project_context",
+		"run_site_audit", "list_site_audits", "delete_site_audit", "get_audit_status",
+		"get_audit_issues", "get_audit_pages", "get_audit_lighthouse",
+		"save_project_website_setup", "get_suggested_keywords", "list_saved_keywords",
+		"get_backlinks_overview", "get_backlinks_profile",
+		"get_ai_visibility_tracker",
+	} {
+		if !toolNames[want] {
+			t.Fatalf("tools/list missing expected tool %q: %v", want, names)
 		}
-		t.Fatalf("tools/list returned %d tools, want 11: %v", len(tools.Tools), names)
 	}
 
 	created, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -118,6 +132,57 @@ func TestMCPCLI_StdioServesOnlyJSONRPCOnStdout(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("list_projects did not return created project %s: %+v", createdOut.Project.ID, listOut.Projects)
+	}
+
+	trackerRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_ai_visibility_tracker",
+		Arguments: map[string]any{"projectId": createdOut.Project.ID},
+	})
+	if err != nil {
+		t.Fatalf("get_ai_visibility_tracker: %v", err)
+	}
+	if trackerRes.IsError {
+		t.Fatalf("get_ai_visibility_tracker returned IsError: %+v", trackerRes.StructuredContent)
+	}
+	var trackerEnv struct {
+		Status string `json:"status"`
+		Data   struct {
+			Configured bool `json:"configured"`
+		} `json:"data"`
+	}
+	remarshalInto(t, trackerRes.StructuredContent, &trackerEnv)
+	if trackerEnv.Status != "success" || trackerEnv.Data.Configured {
+		t.Fatalf("get_ai_visibility_tracker = %+v, want status=success configured=false", trackerEnv)
+	}
+
+	// Verify newly wired Group 1 (website setup) and Group 2 (keywords) services respond live over stdio.
+	setupRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_project_website_setup",
+		Arguments: map[string]any{
+			"projectId":         createdOut.Project.ID,
+			"name":              "Stdio Brand",
+			"domain":            "stdio.example.com",
+			"overview":          "Stdio wired B2B SaaS overview.",
+			"competitors":       []map[string]any{},
+			"suggestedKeywords": []string{"b2b saas analytics"},
+		},
+	})
+	if err != nil || setupRes.IsError {
+		t.Fatalf("save_project_website_setup over stdio failed: err=%v isError=%v sc=%+v", err, setupRes != nil && setupRes.IsError, setupRes)
+	}
+	suggRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_suggested_keywords",
+		Arguments: map[string]any{"projectId": createdOut.Project.ID},
+	})
+	if err != nil || suggRes.IsError {
+		t.Fatalf("get_suggested_keywords over stdio failed: err=%v isError=%v sc=%+v", err, suggRes != nil && suggRes.IsError, suggRes)
+	}
+	savedListRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_saved_keywords",
+		Arguments: map[string]any{"projectId": createdOut.Project.ID},
+	})
+	if err != nil || savedListRes.IsError {
+		t.Fatalf("list_saved_keywords over stdio failed: err=%v isError=%v sc=%+v", err, savedListRes != nil && savedListRes.IsError, savedListRes)
 	}
 
 	// stdin EOF ends the server and the command.

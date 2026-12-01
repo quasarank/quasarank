@@ -1,0 +1,32 @@
+{
+  "vendor": "openrouter",
+  "name": "models-check-200",
+  "provenance": "OpenAI-compatible GET /models zero-cost connectivity check reference; synthetic, sanitized",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/models",
+    "headers": {
+      "Authorization": "Bearer golden-canary-openrouter-key-0000",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "object": "list",
+      "data": [
+        {
+          "id": "openai/gpt-5.6-luna",
+          "object": "model"
+        },
+        {
+          "id": "minimax/minimax-m3",
+          "object": "model"
+        }
+      ]
+    }
+  }
+}

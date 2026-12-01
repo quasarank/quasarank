@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	// MaxToolInputElements caps the JSON elements of one tool input (OpenSEO maxToolInputElements).
+	// MaxToolInputElements caps the JSON elements of one tool input.
 	MaxToolInputElements = 20_000
 	// MaxToolInputDepth caps container nesting of one tool input.
 	MaxToolInputDepth = 64

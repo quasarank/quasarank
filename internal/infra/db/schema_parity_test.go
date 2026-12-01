@@ -716,6 +716,43 @@ UPDATE note SET parent_id = (SELECT parent_id FROM __keep_note k WHERE k.id = no
 			t.Fatalf("expected 0 violations for safe rebuild, got %+v", got)
 		}
 	})
+
+	t.Run("handles_goose_statement_begin_trigger_blocks", func(t *testing.T) {
+		const triggerMig = `
+CREATE TABLE immutable_items (
+	id TEXT PRIMARY KEY NOT NULL,
+	text TEXT NOT NULL
+);
+
+-- +goose StatementBegin
+CREATE TRIGGER IF NOT EXISTS immutable_items_text_trg
+BEFORE UPDATE OF text ON immutable_items
+FOR EACH ROW
+WHEN NEW.text IS NOT OLD.text
+BEGIN
+	SELECT RAISE(ABORT, 'immutable_items.text is immutable; insert replacement row');
+END;
+-- +goose StatementEnd
+
+CREATE INDEX IF NOT EXISTS immutable_items_text_idx ON immutable_items (text);
+`
+		stmts := splitSQLStatements(triggerMig)
+		if len(stmts) != 3 {
+			t.Fatalf("splitSQLStatements() produced %d statements, want 3:\n%#v", len(stmts), stmts)
+		}
+		if !strings.Contains(stmts[1], "CREATE TRIGGER") || !strings.Contains(stmts[1], "SELECT RAISE(ABORT") || !strings.Contains(stmts[1], "END;") {
+			t.Fatalf("trigger block statement was split or corrupted: %q", stmts[1])
+		}
+		got, err := findUnsafeCascadingDrops(t, []sqliteMigrationFile{
+			{name: "00001_trigger.sql", sql: triggerMig},
+		})
+		if err != nil {
+			t.Fatalf("findUnsafeCascadingDrops failed on trigger block: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("expected 0 violations for trigger migration, got %+v", got)
+		}
+	})
 }
 
 func extractGooseUp(src string) string {
@@ -742,19 +779,34 @@ func splitSQLStatements(src string) []string {
 	var stmts []string
 	var cur strings.Builder
 	inSingle := false
-	inLineComment := false
+	inStatementBlock := false
 	for i := 0; i < len(src); i++ {
 		ch := src[i]
-		if inLineComment {
-			if ch == '\n' {
-				inLineComment = false
-				cur.WriteByte(ch)
-			}
-			continue
-		}
 		if !inSingle && ch == '-' && i+1 < len(src) && src[i+1] == '-' {
-			inLineComment = true
-			i++
+			end := i + 2
+			for end < len(src) && src[end] != '\n' {
+				end++
+			}
+			commentLine := strings.TrimSpace(src[i:end])
+			switch {
+			case strings.HasPrefix(commentLine, "-- +goose StatementBegin"):
+				if s := strings.TrimSpace(cur.String()); s != "" {
+					stmts = append(stmts, s)
+					cur.Reset()
+				}
+				inStatementBlock = true
+			case strings.HasPrefix(commentLine, "-- +goose StatementEnd"):
+				if s := strings.TrimSpace(cur.String()); s != "" {
+					stmts = append(stmts, s)
+					cur.Reset()
+				}
+				inStatementBlock = false
+			default:
+				if end < len(src) {
+					cur.WriteByte('\n')
+				}
+			}
+			i = end
 			continue
 		}
 		if ch == '\'' {
@@ -767,7 +819,7 @@ func splitSQLStatements(src string) []string {
 			inSingle = !inSingle
 			continue
 		}
-		if !inSingle && ch == ';' {
+		if !inSingle && !inStatementBlock && ch == ';' {
 			if s := strings.TrimSpace(cur.String()); s != "" {
 				stmts = append(stmts, s)
 			}

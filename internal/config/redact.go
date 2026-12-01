@@ -163,10 +163,6 @@ func (c Config) SafeSummary() map[string]any {
 				"password_set": c.External.DataForSEO.Password != "",
 				"base_url":     redactURL(c.External.DataForSEO.BaseURL),
 			},
-			"treg": map[string]any{
-				"token_set": c.External.Treg.Token != "",
-				"base_url":  redactURL(c.External.Treg.BaseURL),
-			},
 			"openrouter": map[string]any{
 				"api_key_set": c.External.OpenRouter.APIKey != "",
 				"base_url":    redactURL(c.External.OpenRouter.BaseURL),

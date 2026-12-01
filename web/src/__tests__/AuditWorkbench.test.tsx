@@ -1274,7 +1274,7 @@ describe('Site Audit React 19 Workbench (Gate G7)', () => {
     // First load list so ['audits', projectId] is cached with the cancelled item
     expect(await screen.findByText('cancelled')).toBeInTheDocument();
     // Navigate into the cancelled audit detail page so ['audit', projectId, auditId] is also cached
-    await user.click(screen.getByRole('link', { name: /view/i }));
+    await user.click(screen.getByRole('link', { name: /^view$/i }));
     expect(await screen.findByText('Audit cancelled')).toBeInTheDocument();
 
     await waitFor(() => {

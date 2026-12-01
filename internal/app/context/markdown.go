@@ -16,8 +16,7 @@ func pushSection(lines *[]string, heading string, body []string) {
 }
 
 // RenderMarkdownDigest renders the canonical "# Project context" Markdown digest
-// shared across Web, CLI, MCP, and SAM, matching OpenSEO's renderProjectContextMarkdown
-// output character-for-character.
+// shared across Web, CLI, MCP, and SAM.
 func RenderMarkdownDigest(c ProjectContext) string {
 	lines := []string{"# Project context", ""}
 

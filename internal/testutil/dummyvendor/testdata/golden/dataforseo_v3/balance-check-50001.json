@@ -1,0 +1,26 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "balance-check-50001",
+  "provenance": "DataForSEO v3 50001 Error While Checking the Balance response; synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/domain_rank_overview/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 50001,
+      "status_message": "Error While Checking the Balance.",
+      "cost": 0,
+      "tasks_count": 0,
+      "tasks_error": 0,
+      "tasks": null
+    }
+  }
+}

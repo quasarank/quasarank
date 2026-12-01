@@ -246,7 +246,7 @@ func TestIsAuditablePageURL(t *testing.T) {
 		{"json endpoint", "https://example.com/api/plans.json", false},
 		{"woff2 font", "https://example.com/fonts/inter.woff2", false},
 		{"exe binary", "https://example.com/downloads/setup.exe", false},
-		// Per Spec §4.4.1 & OpenSEO url-utils.test.ts:87, .pdf is NOT in NON_DOCUMENT_EXTENSIONS.
+		// Per Spec §4.4.1, .pdf is NOT in NON_DOCUMENT_EXTENSIONS.
 		{"pdf document allowed per spec 4.4.1", "https://example.com/report.pdf", true},
 		{"cloudflare email protection", "https://example.com/cdn-cgi/l/email-protection", false},
 		{"localized login path allowed", "https://example.com/en/account/login", true},

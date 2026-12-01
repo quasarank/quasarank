@@ -18,13 +18,18 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/quasarank/quasarank/internal/app/aivis"
 	"github.com/quasarank/quasarank/internal/app/audit"
+	"github.com/quasarank/quasarank/internal/app/backlinks"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/domainintel"
 	"github.com/quasarank/quasarank/internal/app/jobs"
+	"github.com/quasarank/quasarank/internal/app/keywords"
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
+	"github.com/quasarank/quasarank/internal/infra/external"
 	"github.com/quasarank/quasarank/internal/provider"
 	"github.com/quasarank/quasarank/internal/ui"
 )
@@ -56,17 +61,29 @@ type Options struct {
 	Registry          *provider.Registry
 	Logger            *slog.Logger
 
-	EventBroker    *EventBroker
-	Projects       *projects.Service
-	JobsEngine     *jobs.Engine
-	JobsRepo       *jobs.Repository
-	Scraper        *scrape.Scraper
-	ProjectContext *projctx.Service
-	Audits         *audit.Service
+	EventBroker     *EventBroker
+	Projects        *projects.Service
+	JobsEngine      *jobs.Engine
+	JobsRepo        *jobs.Repository
+	Scraper         *scrape.Scraper
+	ProjectContext  *projctx.Service
+	WebsiteResearch *projctx.WebsiteService
+	Keywords        *keywords.Service
+	Audits          *audit.Service
 	// WebBotAuth serves the public RFC 9421 signatures directory; nil serves 404.
 	WebBotAuth *audit.WebBotAuthSigner
 	// MCP mounts the Streamable HTTP MCP endpoint at MCPPath; nil leaves /mcp unmounted (404).
-	MCP *MCPOptions
+	MCP              *MCPOptions
+	BudgetGuard      *external.BudgetGuard
+	DataForSEO       *external.DataForSEOClient
+	LLMClient        *external.LLMClient
+	AIVisConfig      *aivis.ConfigService
+	AIVisResults     *aivis.ResultsService
+	AIVisResearch    *aivis.PromptResearch
+	AIVisExplorer    *aivis.PromptExplorer
+	AIVisBrandLookup *aivis.BrandLookup
+	Backlinks        *backlinks.Service
+	DomainIntel      *domainintel.Service
 }
 
 // Server hosts the local loopback HTTP API, SSE event stream, report widgets, and embedded SPA.
@@ -83,15 +100,28 @@ type Server struct {
 	auth              *BootstrapAuth
 	handler           http.Handler
 
-	broker         *EventBroker
-	projects       *projects.Service
-	jobsEngine     *jobs.Engine
-	jobsRepo       *jobs.Repository
-	scraper        *scrape.Scraper
-	projectContext *projctx.Service
-	audits         *audit.Service
-	webBotAuth     *audit.WebBotAuthSigner
-	mcp            *mcpEndpoint
+	broker           *EventBroker
+	projects         *projects.Service
+	jobsEngine       *jobs.Engine
+	jobsRepo         *jobs.Repository
+	scraper          *scrape.Scraper
+	projectContext   *projctx.Service
+	websiteResearch  *projctx.WebsiteService
+	keywords         *keywords.Service
+	audits           *audit.Service
+	webBotAuth       *audit.WebBotAuthSigner
+	mcp              *mcpEndpoint
+	budgetGuard      *external.BudgetGuard
+	dataForSEO       *external.DataForSEOClient
+	llmClient        *external.LLMClient
+	aivisConfig      *aivis.ConfigService
+	aivisResults     *aivis.ResultsService
+	aivisResearch    *aivis.PromptResearch
+	aivisExplorer    *aivis.PromptExplorer
+	aivisBrandLookup *aivis.BrandLookup
+	backlinks        *backlinks.Service
+	domainIntel      *domainintel.Service
+	externalSecrets  []string
 
 	closing   chan struct{}
 	closeOnce sync.Once
@@ -155,8 +185,21 @@ func New(opts Options) (*Server, error) {
 		jobsRepo:          opts.JobsRepo,
 		scraper:           opts.Scraper,
 		projectContext:    opts.ProjectContext,
+		websiteResearch:   opts.WebsiteResearch,
+		keywords:          opts.Keywords,
 		audits:            opts.Audits,
 		webBotAuth:        opts.WebBotAuth,
+		budgetGuard:       opts.BudgetGuard,
+		dataForSEO:        opts.DataForSEO,
+		llmClient:         opts.LLMClient,
+		aivisConfig:       opts.AIVisConfig,
+		aivisResults:      opts.AIVisResults,
+		aivisResearch:     opts.AIVisResearch,
+		aivisExplorer:     opts.AIVisExplorer,
+		aivisBrandLookup:  opts.AIVisBrandLookup,
+		backlinks:         opts.Backlinks,
+		domainIntel:       opts.DomainIntel,
+		externalSecrets:   collectExternalSecrets(opts.Config),
 		closing:           make(chan struct{}),
 		distFS:            distFS,
 		indexHTML:         indexHTML,
@@ -327,6 +370,30 @@ func (s *Server) buildRouter() http.Handler {
 			authed.Patch("/api/v1/projects/{projectId}/context", s.handlePatchProjectContext)
 		}
 
+		if s.websiteResearch != nil {
+			authed.Post("/api/v1/projects/{projectId}/website/research", s.handleWebsiteResearch)
+			authed.Post("/api/v1/projects/{projectId}/website/setup", s.handleWebsiteSetup)
+		}
+
+		if s.keywords != nil {
+			authed.Get("/api/v1/projects/{projectId}/keywords/suggestions", s.handleGetKeywordSuggestions)
+			authed.Post("/api/v1/projects/{projectId}/keywords/suggestions/generate", s.handleGenerateKeywordSuggestions)
+			authed.Get("/api/v1/projects/{projectId}/keywords/countries", s.handleListKeywordCountries)
+			authed.Get("/api/v1/projects/{projectId}/keywords/locations", s.handleSearchKeywordLocations)
+			authed.Post("/api/v1/projects/{projectId}/keywords/research", s.handleResearchKeywords)
+			authed.Post("/api/v1/projects/{projectId}/keywords/metrics", s.handleGetKeywordMetrics)
+			authed.Get("/api/v1/projects/{projectId}/saved-keywords", s.handleListSavedKeywords)
+			authed.Post("/api/v1/projects/{projectId}/saved-keywords", s.handleSaveKeywords)
+			authed.Delete("/api/v1/projects/{projectId}/saved-keywords", s.handleDeleteSavedKeywords)
+			authed.Post("/api/v1/projects/{projectId}/saved-keywords/refresh-metrics", s.handleRefreshSavedKeywordMetrics)
+			authed.Post("/api/v1/projects/{projectId}/saved-keywords/tags", s.handleManageSavedKeywordTags)
+			authed.Patch("/api/v1/projects/{projectId}/saved-keywords/tags/{tagId}", s.handleUpdateSavedKeywordTag)
+			authed.Delete("/api/v1/projects/{projectId}/saved-keywords/tags/{tagId}", s.handleDeleteSavedKeywordTag)
+			authed.Post("/api/v1/projects/{projectId}/saved-keywords/import", s.handleImportSavedKeywords)
+			authed.Get("/api/v1/projects/{projectId}/saved-keywords/export", s.handleExportSavedKeywords)
+			authed.Post("/api/v1/projects/{projectId}/serp/check", s.handleCheckSERP)
+		}
+
 		if s.scraper != nil {
 			authed.Post("/api/v1/scrape/onboarding", s.handleScrapeOnboarding)
 			authed.Post("/api/v1/scrape/map-links", s.handleScrapeMapLinks)
@@ -363,6 +430,68 @@ func (s *Server) buildRouter() http.Handler {
 			authed.Get("/api/v1/projects/{projectId}/crawler-credentials", s.handleListCrawlerCredentials)
 			authed.Put("/api/v1/projects/{projectId}/crawler-credentials", s.handlePutCrawlerCredential)
 			authed.Delete("/api/v1/projects/{projectId}/crawler-credentials/{credentialId}", s.handleDeleteCrawlerCredential)
+		}
+
+		if s.budgetGuard != nil {
+			authed.Get("/api/v1/budget/summary", s.handleGetBudgetSummary)
+		}
+		if s.dataForSEO != nil {
+			authed.Get("/api/v1/external/balance", s.handleGetExternalBalance)
+		}
+		if s.dataForSEO != nil || s.llmClient != nil {
+			authed.Post("/api/v1/external/check", s.handlePostExternalCheck)
+		}
+
+		if s.aivisConfig != nil {
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/tracker", s.handleGetAIVisTracker)
+			authed.Put("/api/v1/projects/{projectId}/ai-visibility/tracker", s.handlePutAIVisTracker)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/prompts/generate", s.handleGenerateAIVisPrompts)
+			authed.Patch("/api/v1/projects/{projectId}/ai-visibility/schedule", s.handlePatchAIVisSchedule)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/prompts/import", s.handleImportAIVisPrompts)
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/prompts/export", s.handleExportAIVisPrompts)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/estimate", s.handleEstimateAIVisCost)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/runs", s.handleRunAIVisCheck)
+		}
+		if s.aivisResults != nil {
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/runs", s.handleListAIVisRuns)
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/runs/{runId}", s.handleGetAIVisRun)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/runs/{runId}/re-evaluate", s.handleReEvaluateAIVisRun)
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/results", s.handleGetAIVisResults)
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/observations/{observationId}", s.handleGetAIVisObservation)
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/sources", s.handleGetAIVisSources)
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/trend", s.handleGetAIVisTrend)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/export", s.handleCreateAIVisExport)
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/exports/{exportId}", s.handleDownloadAIVisExport)
+		}
+		if s.aivisResearch != nil {
+			authed.Get("/api/v1/projects/{projectId}/ai-visibility/research/keywords", s.handleGetAIVisResearchKeywords)
+			authed.Patch("/api/v1/projects/{projectId}/ai-visibility/research/keywords", s.handlePatchAIVisResearchKeywords)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/research/setup", s.handleStartAIVisResearchSetup)
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/research", s.handleRunAIVisPromptResearch)
+		}
+		if s.aivisExplorer != nil {
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/explore", s.handleExploreAIVisPrompt)
+		}
+		if s.aivisBrandLookup != nil {
+			authed.Post("/api/v1/projects/{projectId}/ai-visibility/brand-lookup", s.handleAIVisBrandLookup)
+		}
+
+		if s.backlinks != nil {
+			authed.Post("/api/v1/projects/{projectId}/backlinks/summary", s.handleBacklinksSummary)
+			authed.Post("/api/v1/projects/{projectId}/backlinks/list", s.handleBacklinksList)
+			authed.Post("/api/v1/projects/{projectId}/backlinks/referring-domains", s.handleBacklinksReferringDomains)
+			authed.Post("/api/v1/projects/{projectId}/backlinks/pages", s.handleBacklinksPages)
+			authed.Post("/api/v1/projects/{projectId}/backlinks/history", s.handleBacklinksHistory)
+			authed.Get("/api/v1/projects/{projectId}/backlinks/snapshots", s.handleListBacklinkSnapshots)
+			authed.Post("/api/v1/projects/{projectId}/backlinks/snapshots", s.handleCaptureBacklinkSnapshot)
+		}
+
+		if s.domainIntel != nil {
+			authed.Post("/api/v1/projects/{projectId}/domain/overview", s.handleDomainOverview)
+			authed.Post("/api/v1/projects/{projectId}/domain/ranked-keywords", s.handleDomainRankedKeywords)
+			authed.Post("/api/v1/projects/{projectId}/domain/relevant-pages", s.handleDomainRelevantPages)
+			authed.Post("/api/v1/projects/{projectId}/domain/serp-competitors", s.handleDomainSerpCompetitors)
+			authed.Post("/api/v1/projects/{projectId}/domain/suggested-keywords", s.handleDomainSuggestedKeywords)
 		}
 	})
 

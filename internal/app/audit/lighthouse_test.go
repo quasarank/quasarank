@@ -321,9 +321,6 @@ func TestLighthouseRunner_ThreeTierFallback_WaveConcurrency_AndQueryKeyScrubbing
 
 			check("nothing configured (ConfigProvider overrides static Config)", "none")
 
-			cfg.Store(&config.Config{External: config.ExternalConfig{Treg: config.TregConfig{Token: "treg-token"}}})
-			check("treg token only", "dataforseo")
-
 			cfg.Store(&config.Config{External: config.ExternalConfig{DataForSEO: config.DataForSEOConfig{Login: "login"}}})
 			check("dataforseo login without password", "none")
 

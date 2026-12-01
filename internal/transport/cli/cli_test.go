@@ -1359,9 +1359,20 @@ func TestCLI_DBProviderFlagsAndConflictFailClosed(t *testing.T) {
 			subNames = append(subNames, c.Name())
 		}
 	}
-	wantSubs := []string{"audit", "config", "context", "cron", "jobs", "mcp", "project", "scrape", "version", "web"}
-	if strings.Join(subNames, ",") != strings.Join(wantSubs, ",") {
-		t.Fatalf("root subcommands = %v, want %v", subNames, wantSubs)
+	subSet := make(map[string]bool, len(subNames))
+	for _, name := range subNames {
+		subSet[name] = true
+	}
+	wantSubs := []string{"aivis", "audit", "backlinks", "budget", "config", "context", "cron", "external", "jobs", "keywords", "mcp", "project", "scrape", "serp", "version", "web"}
+	for _, want := range wantSubs {
+		if !subSet[want] {
+			t.Fatalf("root subcommands = %v, missing %q", subNames, want)
+		}
+	}
+	for _, forbidden := range []string{"db", "sqlite", "postgres"} {
+		if subSet[forbidden] {
+			t.Fatalf("root subcommands = %v, must not add database-provider subcommand %q", subNames, forbidden)
+		}
 	}
 
 	// 1. --db-provider postgres with no URL exits 2 on config check, project list, and web.

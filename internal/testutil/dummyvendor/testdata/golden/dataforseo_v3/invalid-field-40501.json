@@ -1,0 +1,38 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "invalid-field-40501",
+  "provenance": "DataForSEO v3 unbilled 40501 Invalid Field task rejection; synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/domain_rank_overview/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": ["0.target"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0,
+      "tasks_count": 1,
+      "tasks_error": 1,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000004",
+          "status_code": 40501,
+          "status_message": "Invalid Field: 'target'.",
+          "cost": 0,
+          "path": ["v3", "dataforseo_labs", "google", "domain_rank_overview", "live"],
+          "result_count": 0,
+          "data": {"target": "not a valid domain"},
+          "result": null
+        }
+      ]
+    }
+  }
+}

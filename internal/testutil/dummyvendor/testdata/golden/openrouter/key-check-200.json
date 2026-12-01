@@ -1,0 +1,29 @@
+{
+  "vendor": "openrouter",
+  "name": "key-check-200",
+  "provenance": "OpenRouter GET /api/v1/key zero-cost connectivity and credit check reference; synthetic, sanitized",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/key",
+    "headers": {
+      "Authorization": "Bearer golden-canary-openrouter-key-0000",
+      "Accept": "application/json",
+      "X-Title": "quasarank"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "data": {
+        "label": "canary-openrouter-key",
+        "usage": 1.6,
+        "limit": 20.0,
+        "limit_remaining": 18.4,
+        "is_free_tier": false
+      }
+    }
+  }
+}

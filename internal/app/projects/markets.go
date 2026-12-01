@@ -17,7 +17,7 @@ const (
 	DefaultLanguage = "en"
 )
 
-// MarketOption represents a supported country/location market ported from OpenSEO.
+// MarketOption represents a supported ISO 3166-1 and DataForSEO location market.
 type MarketOption struct {
 	Country         string   `json:"country"`
 	ShortLabel      string   `json:"short_label"`

@@ -31,7 +31,7 @@ type AuditToolDeps struct {
 
 const auditGroup = "site_audit"
 
-// Bounds from spec 3.2 and OpenSEO's site-audit tool schemas.
+// Bounds from spec 3.2 for the site-audit MCP tool schemas.
 const (
 	maxAuditURLRunes       = 2048
 	maxURLContainsRunes    = 200
@@ -90,8 +90,8 @@ func auditPageURL(ctx context.Context, pid, aid string) string {
 
 func auditMeta(pid, url string) map[string]any { return map[string]any{"projectId": pid, "url": url} }
 
-// auditNotFound replaces a bare not-found from an audit-scoped call with
-// OpenSEO's message. It names only the caller's own auditId.
+// auditNotFound replaces a bare not-found from an audit-scoped call with the
+// canonical audit-scoped not-found message. It names only the caller's own auditId.
 func auditNotFound(err error, aid uuid.UUID) error {
 	if errors.Is(err, domain.ErrNotFound) {
 		return fmt.Errorf("%w: Audit %s not found in this project.", domain.ErrNotFound, aid)

@@ -1,0 +1,47 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "user-data-200",
+  "provenance": "DataForSEO v3 appendix/user_data free account snapshot reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v3/appendix/user_data",
+    "headers": {
+      "Authorization": "Basic *",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000020",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0,
+          "path": ["v3", "appendix", "user_data"],
+          "result_count": 1,
+          "result": [
+            {
+              "login": "acct@example.com",
+              "timezone": "UTC",
+              "money": {
+                "total": 100.0,
+                "balance": 42.75,
+                "limits": {"day": {"serp": 5000}},
+                "statistics": {"day": {"total": 1.25}, "minute": {"total": 0.02}}
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

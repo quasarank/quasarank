@@ -1,0 +1,85 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "backlinks-history-200",
+  "provenance": "DataForSEO v3 backlinks/history/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/backlinks/history/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": [
+      "0.target",
+      "0.date_from",
+      "0.date_to",
+      "0.rank_scale"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.024072,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "02020202-0000-0000-0000-000000000005",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.024072,
+          "path": ["v3", "backlinks", "history", "live"],
+          "result_count": 1,
+          "data": {
+            "target": "example.com",
+            "date_from": "2025-11-28",
+            "date_to": "2026-11-28",
+            "rank_scale": "one_hundred"
+          },
+          "result": [
+            {
+              "target": "example.com",
+              "total_count": 2,
+              "items_count": 2,
+              "items": [
+                {
+                  "date": "2026-10-01 00:00:00 +00:00",
+                  "rank": 65,
+                  "backlinks": 14100,
+                  "referring_domains": 590,
+                  "referring_main_domains": 560,
+                  "referring_pages": 4010,
+                  "broken_backlinks": 38,
+                  "backlinks_spam_score": 12,
+                  "new_backlinks": 190,
+                  "lost_backlinks": 60,
+                  "new_reffering_domains": 18,
+                  "lost_reffering_domains": 4
+                },
+                {
+                  "date": "2026-11-01 00:00:00 +00:00",
+                  "rank": 67,
+                  "backlinks": 14550,
+                  "referring_domains": 605,
+                  "referring_main_domains": 574,
+                  "referring_pages": 4140,
+                  "broken_backlinks": 40,
+                  "backlinks_spam_score": 12,
+                  "new_backlinks": 240,
+                  "lost_backlinks": 72,
+                  "new_referring_domains": 21,
+                  "lost_referring_domains": 6
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

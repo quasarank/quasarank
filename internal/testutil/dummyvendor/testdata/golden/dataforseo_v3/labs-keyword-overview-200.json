@@ -1,0 +1,114 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "labs-keyword-overview-200",
+  "provenance": "DataForSEO v3 dataforseo_labs/google/keyword_overview/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/keyword_overview/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": ["0.keywords.0", "0.location_code", "0.language_code"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.01236,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000104",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.01236,
+          "path": ["v3", "dataforseo_labs", "google", "keyword_overview", "live"],
+          "result_count": 1,
+          "data": {"keywords": ["b2b crm software", "enterprise analytics platform", "zero volume saas term"], "location_code": 2840, "language_code": "en"},
+          "result": [
+            {
+              "se_type": "google",
+              "location_code": 2840,
+              "language_code": "en",
+              "items_count": 3,
+              "items": [
+                {
+                  "se_type": "google",
+                  "keyword": "b2b crm software",
+                  "keyword_info": {
+                    "search_volume": 5400,
+                    "cpc": 14.25,
+                    "competition": 0.72,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 5400},
+                      {"year": 2026, "month": 9, "search_volume": 4900}
+                    ]
+                  },
+                  "keyword_info_normalized_with_clickstream": {
+                    "search_volume": 6100,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 6100},
+                      {"year": 2026, "month": 9, "search_volume": 5500}
+                    ]
+                  },
+                  "keyword_properties": {
+                    "keyword_difficulty": 64
+                  },
+                  "search_intent_info": {
+                    "main_intent": "commercial"
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "keyword": "enterprise analytics platform",
+                  "keyword_info": {
+                    "search_volume": 1800,
+                    "cpc": 19.1,
+                    "competition": 0.85,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 1800}
+                    ]
+                  },
+                  "keyword_info_normalized_with_clickstream": {
+                    "search_volume": 2100,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 2100}
+                    ]
+                  },
+                  "keyword_properties": {
+                    "keyword_difficulty": 71
+                  },
+                  "search_intent_info": {
+                    "main_intent": "transactional"
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "keyword": "zero volume saas term",
+                  "keyword_info": {
+                    "search_volume": 0,
+                    "cpc": null,
+                    "competition": null,
+                    "monthly_searches": []
+                  },
+                  "keyword_properties": {
+                    "keyword_difficulty": 12
+                  },
+                  "search_intent_info": {
+                    "main_intent": "informational"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -526,3 +526,72 @@ func TestStore_NamespaceValidationPreventsPathTraversal(t *testing.T) {
 		t.Fatalf("Set with 64-char valid namespace failed: %v", err)
 	}
 }
+
+func TestStore_Delete(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	store := filecache.New(root, filecache.WithClock(func() time.Time { return now }))
+
+	// Deleting an existing value removes the sharded file and causes Get to miss.
+	const (
+		ns      = "serp-reads"
+		valKey  = "value-key"
+		rcptKey = "receipt-key"
+		missKey = "never-written-key"
+	)
+	if err := store.Set(ns, valKey, 1, time.Hour, sampleKeywordPayload{Keyword: "saas crm", Volume: 1200}); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	if err := store.Delete(ns, valKey); err != nil {
+		t.Fatalf("Delete existing value failed: %v", err)
+	}
+	var gotVal sampleKeywordPayload
+	hit, err := store.Get(ns, valKey, 1, &gotVal)
+	if err != nil {
+		t.Fatalf("Get after Delete returned error: %v", err)
+	}
+	if hit {
+		t.Fatalf("Get after Delete returned hit = true, want false")
+	}
+	if _, statErr := os.Stat(store.PathFor(ns, valKey)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected deleted value file to be removed, stat err = %v", statErr)
+	}
+
+	// Deleting an existing receipt removes the sharded file and causes GetReceipt to miss.
+	if err := store.PutReceipt(ns, rcptKey, 1, time.Hour, sampleReceipt{TaskIDs: []string{"t-1"}}); err != nil {
+		t.Fatalf("PutReceipt failed: %v", err)
+	}
+	if err := store.Delete(ns, rcptKey); err != nil {
+		t.Fatalf("Delete existing receipt failed: %v", err)
+	}
+	var gotRcpt sampleReceipt
+	hit, err = store.GetReceipt(ns, rcptKey, 1, &gotRcpt)
+	if err != nil {
+		t.Fatalf("GetReceipt after Delete returned error: %v", err)
+	}
+	if hit {
+		t.Fatalf("GetReceipt after Delete returned hit = true, want false")
+	}
+	if _, statErr := os.Stat(store.PathFor(ns, rcptKey)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected deleted receipt file to be removed, stat err = %v", statErr)
+	}
+
+	// Deleting a missing key is a clean no-op returning nil.
+	if err := store.Delete(ns, missKey); err != nil {
+		t.Fatalf("Delete missing key returned %v, want nil", err)
+	}
+
+	// Invalid namespace returns ErrInvalidNamespace.
+	if err := store.Delete("../escape", valKey); !errors.Is(err, filecache.ErrInvalidNamespace) {
+		t.Fatalf("Delete invalid namespace err = %v, want ErrInvalidNamespace", err)
+	}
+	if err := store.Delete("bad:namespace", valKey); !errors.Is(err, filecache.ErrInvalidNamespace) {
+		t.Fatalf("Delete colon namespace err = %v, want ErrInvalidNamespace", err)
+	}
+
+	// Empty root directory returns ErrEmptyRootDir.
+	emptyStore := filecache.New("")
+	if err := emptyStore.Delete(ns, valKey); !errors.Is(err, filecache.ErrEmptyRootDir) {
+		t.Fatalf("Delete on empty rootDir err = %v, want ErrEmptyRootDir", err)
+	}
+}

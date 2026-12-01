@@ -1,0 +1,125 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "backlinks-rows-200",
+  "provenance": "DataForSEO v3 backlinks/backlinks/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/backlinks/backlinks/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": [
+      "0.target",
+      "0.include_subdomains",
+      "0.include_indirect_links",
+      "0.exclude_internal_backlinks",
+      "0.backlinks_status_type",
+      "0.rank_scale",
+      "0.mode",
+      "0.limit"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.024108,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "02020202-0000-0000-0000-000000000002",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.024108,
+          "path": ["v3", "backlinks", "backlinks", "live"],
+          "result_count": 1,
+          "data": {
+            "target": "example.com",
+            "mode": "one_per_domain",
+            "limit": 50,
+            "rank_scale": "one_hundred"
+          },
+          "result": [
+            {
+              "target": "example.com",
+              "mode": "one_per_domain",
+              "total_count": 125,
+              "items_count": 3,
+              "items": [
+                {
+                  "type": "anchor",
+                  "domain_from": "docs.example.org",
+                  "url_from": "https://docs.example.org/guides/b2b-analytics",
+                  "url_to": "https://example.com/platform",
+                  "domain_from_rank": 74,
+                  "page_from_rank": 58,
+                  "rank": 61,
+                  "backlink_spam_score": 8,
+                  "dofollow": true,
+                  "anchor": "enterprise analytics platform",
+                  "page_from_title": "B2B Analytics Guide",
+                  "first_seen": "2025-04-12 09:30:00 +00:00",
+                  "last_seen": "2026-11-28 06:00:00 +00:00",
+                  "lost_date": null,
+                  "is_new": false,
+                  "is_lost": false,
+                  "is_broken": false,
+                  "rel_attributes": ["noopener"],
+                  "links_count": 2
+                },
+                {
+                  "type": "anchor",
+                  "domain_from": "news.example.net",
+                  "url_from": "https://news.example.net/releases/workflow-update",
+                  "url_to": "https://example.com/docs/api",
+                  "domain_from_rank": 65,
+                  "page_from_rank": 49,
+                  "rank": 52,
+                  "backlink_spam_score": 15,
+                  "dofollow": false,
+                  "anchor": "API reference",
+                  "page_from_title": "Workflow Update Coverage",
+                  "first_seen": "2025-09-01 12:00:00 +00:00",
+                  "last_seen": "2026-10-14 00:00:00 +00:00",
+                  "lost_date": "2026-10-15 00:00:00 +00:00",
+                  "is_new": false,
+                  "is_lost": true,
+                  "is_broken": false,
+                  "rel_attributes": ["nofollow", "noreferrer"],
+                  "links_count": 1
+                },
+                {
+                  "type": "image",
+                  "domain_from": "partners.example.net",
+                  "url_from": "https://partners.example.net/integrations",
+                  "url_to": "https://example.com/legacy-endpoint",
+                  "domain_from_rank": 54,
+                  "page_from_rank": 38,
+                  "rank": 41,
+                  "backlink_spam_score": null,
+                  "dofollow": true,
+                  "anchor": "",
+                  "page_from_title": "Partner Integrations",
+                  "first_seen": "2026-01-20 14:15:00 +00:00",
+                  "last_visited": "2026-11-20 11:00:00 +00:00",
+                  "lost_date": null,
+                  "is_new": true,
+                  "is_lost": false,
+                  "is_broken": true,
+                  "rel_attributes": null,
+                  "links_count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

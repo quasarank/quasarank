@@ -11,11 +11,11 @@ import (
 
 const (
 	// AdvisoryLockTestDB serializes integration tests across packages sharing the `*_test` database.
-	// Distinct from jobs.AdvisoryLockWatchdog (0x4F53454F00000001),
-	// jobs.AdvisoryLockScheduler (0x4F53454F00000002),
-	// projects.advisoryLockProjectLifecycle (0x4F53454F00000101), and
-	// projects.advisoryLockSettingsUpdate (0x4F53454F00000102).
-	AdvisoryLockTestDB int64 = 0x4F53454F54455354 // ASCII "OSEOTEST"
+	// Distinct from jobs.AdvisoryLockWatchdog (0x5153524B00000001),
+	// jobs.AdvisoryLockScheduler (0x5153524B00000002),
+	// postgres.AdvisoryLockBudget (0x5153524B00000010), and
+	// projects.advisoryLockProjectLifecycle (0x5153524B00000101).
+	AdvisoryLockTestDB int64 = 0x5153524B54455354 // ASCII "QSRKTEST"
 )
 
 // AcquireTestDBLock opens a dedicated pgx.Conn to the validated *_test database,

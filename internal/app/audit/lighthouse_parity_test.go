@@ -15,15 +15,14 @@ import (
 )
 
 const (
-	goldenPSIKey    = "golden-canary-psi-key-0000"
-	goldenDFSLogin  = "golden-login@example.com"
-	goldenDFSPass   = "golden-canary-dfs-pass-0000"
-	goldenTregToken = "golden-canary-treg-token-0000"
+	goldenPSIKey   = "golden-canary-psi-key-0000"
+	goldenDFSLogin = "golden-login@example.com"
+	goldenDFSPass  = "golden-canary-dfs-pass-0000"
 
 	goldenTargetURL = "https://example.com/"
 )
 
-var goldenCanaries = []string{goldenPSIKey, goldenDFSLogin, goldenDFSPass, goldenTregToken}
+var goldenCanaries = []string{goldenPSIKey, goldenDFSLogin, goldenDFSPass}
 
 // lighthouseGoldenWant is the expected client outcome for one cassette.
 type lighthouseGoldenWant struct {
@@ -52,18 +51,13 @@ var dataForSEOGoldenWant = map[string]lighthouseGoldenWant{
 	"unauthorized-401":    {httpStatus: 401, msg: "You are not authorized to access this resource."},
 }
 
-var tregGoldenWant = map[string]lighthouseGoldenWant{
-	"ok-200": {ok: true},
-}
-
-// newGoldenPhaseRun builds a phase run whose three remote backends all point at srv.
+// newGoldenPhaseRun builds a phase run whose remote backends point at srv.
 func newGoldenPhaseRun(t *testing.T, srv *dummyvendor.Server, ext config.ExternalConfig) *lighthousePhaseRun {
 	t.Helper()
 	runner := NewLighthouseRunner(LighthouseRunnerOptions{
 		NetGuard:          netguard.NewTestClientAllowLoopback(netguard.WithMaxBodyBytes(lighthouseMaxReportBytes)),
 		PageSpeedEndpoint: srv.URL() + "/pagespeedonline/v5/runPagespeed",
 		DataForSEOBaseURL: srv.URL(),
-		TregBaseURL:       srv.URL() + "/call/dataforseo",
 	})
 	return &lighthousePhaseRun{r: runner, cfg: config.Config{External: ext}}
 }
@@ -225,32 +219,6 @@ func TestDataForSEOLighthouseGoldenParity(t *testing.T) {
 			wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(goldenDFSLogin+":"+goldenDFSPass))
 			if got := c.Header.Get("Authorization"); got != wantAuth {
 				t.Errorf("Authorization header does not carry the configured DataForSEO login and password")
-			}
-			if got := c.Header.Get("X-Treg-Token"); got != "" {
-				t.Errorf("direct DataForSEO request carries X-Treg-Token %q, want none", got)
-			}
-			assertGoldenDesktopTaskBody(t, c.Body)
-		},
-	})
-}
-
-func TestTregLighthouseGoldenParity(t *testing.T) {
-	t.Parallel()
-	runLighthouseGoldenSuite(t, lighthouseGoldenSuite{
-		vendor:   "treg",
-		provider: lighthouseProviderDataForSEO,
-		ext:      config.ExternalConfig{Treg: config.TregConfig{Token: goldenTregToken}},
-		want:     tregGoldenWant,
-		call: func(t *testing.T, p *lighthousePhaseRun) ([]byte, error) {
-			return p.runDataForSEO(t.Context(), goldenTargetURL, "desktop")
-		},
-		checkRequest: func(t *testing.T, c dummyvendor.Call) {
-			t.Helper()
-			if got := c.Header.Get("X-Treg-Token"); got != goldenTregToken {
-				t.Errorf("X-Treg-Token header does not carry the configured treg.to token")
-			}
-			if got := c.Header.Get("Authorization"); got != "" {
-				t.Errorf("treg.to request carries an Authorization header, want none")
 			}
 			assertGoldenDesktopTaskBody(t, c.Body)
 		},

@@ -138,6 +138,170 @@ func (s *ContextStore) SaveOnboarding(
 	return updatedProj, projCtx, nil
 }
 
+// SaveWebsiteSetup locks the active project row FOR UPDATE, loads existing competitors,
+// invokes prepare, and atomically updates public.projects (overwriting brand_name directly
+// while filling missing domain and ai_research_keywords) and inserts business_overview,
+// competitors (only when currently empty), and key_pages (ON CONFLICT DO NOTHING).
+func (s *ContextStore) SaveWebsiteSetup(
+	ctx context.Context,
+	projectID uuid.UUID,
+	author string,
+	prepare func(existing projects.Project, existingCompetitors []projctx.Competitor) (projctx.WebsiteSetupStoreInput, bool, error),
+) (projects.Project, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return projects.Project{}, false, fmt.Errorf("projctx: begin website setup tx: %w", mapContextPGError(err))
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	existing, err := lockActiveProjectPG(ctx, tx, projectID)
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	existingCompetitors, err := listCompetitorsPG(ctx, tx, projectID)
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	in, keywordsIgnored, err := prepare(existing, existingCompetitors)
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	var effectiveDomainPtr *string
+	if cleanDom := strings.TrimSpace(domain.SanitizeNUL(in.EffectiveDomain)); cleanDom != "" {
+		effectiveDomainPtr = &cleanDom
+	}
+	formattedKeywords := projctx.FormatAIResearchKeywords(in.AIResearchKeywords)
+
+	updatedProj, err := scanProject(tx.QueryRow(ctx, `
+		UPDATE public.projects
+		SET brand_name = $1::text,
+		    domain = COALESCE(domain, $2::text),
+		    ai_research_keywords = CASE
+		        WHEN ai_research_keywords IS NULL OR btrim(ai_research_keywords) = '' THEN $3::text
+		        ELSE ai_research_keywords
+		    END,
+		    updated_at = NOW()
+		WHERE id = $4 AND archived_at IS NULL
+		RETURNING `+projectSelectCols,
+		sanitizeStringPtr(in.BrandName),
+		effectiveDomainPtr,
+		sanitizeStringPtr(formattedKeywords),
+		projectID,
+	))
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	if cleanOverview := strings.TrimSpace(domain.SanitizeNUL(in.Overview)); cleanOverview != "" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO public.project_context_sections (
+				project_id, key, title, content, updated_at, updated_by
+			)
+			VALUES ($1, $2, NULL, $3, NOW(), $4)
+			ON CONFLICT (project_id, key) DO NOTHING
+		`, projectID, projctx.SectionBusinessOverview, cleanOverview, author); err != nil {
+			return projects.Project{}, false, mapContextPGError(err)
+		}
+	}
+
+	if len(existingCompetitors) == 0 && len(in.Competitors) > 0 {
+		if err := insertWebsiteSetupCompetitorsPG(ctx, tx, projectID, in.Competitors, author); err != nil {
+			return projects.Project{}, false, err
+		}
+	}
+
+	for _, kp := range in.KeyPages {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO public.project_key_pages (
+				id, project_id, url, role, topic, notes, updated_at, updated_by
+			)
+			VALUES ($1, $2, $3, COALESCE($4::text, 'other'), $5::text, $6::text, NOW(), $7)
+			ON CONFLICT (project_id, url) DO NOTHING
+		`, uuid.New(), projectID, domain.SanitizeNUL(kp.URL), sanitizeStringPtr(kp.Role), sanitizeStringPtr(kp.Topic), sanitizeStringPtr(kp.Notes), author); err != nil {
+			return projects.Project{}, false, mapContextPGError(err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return projects.Project{}, false, fmt.Errorf("projctx: commit website setup tx: %w", mapContextPGError(err))
+	}
+	return updatedProj, keywordsIgnored, nil
+}
+
+func listCompetitorsPG(ctx context.Context, q pgQuerier, projectID uuid.UUID) ([]projctx.Competitor, error) {
+	compRows, err := q.Query(ctx, `
+		SELECT id, domain, name, notes, updated_at, updated_by
+		FROM public.project_competitors
+		WHERE project_id = $1
+		ORDER BY domain ASC
+	`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("projctx: list competitors: %w", mapContextPGError(err))
+	}
+	defer compRows.Close()
+
+	competitors := make([]projctx.Competitor, 0)
+	for compRows.Next() {
+		var c projctx.Competitor
+		if err := compRows.Scan(&c.ID, &c.Domain, &c.Name, &c.Notes, &c.UpdatedAt, &c.UpdatedBy); err != nil {
+			return nil, fmt.Errorf("projctx: scan competitor: %w", mapContextPGError(err))
+		}
+		competitors = append(competitors, c)
+	}
+	if err := compRows.Err(); err != nil {
+		return nil, fmt.Errorf("projctx: iterate competitors: %w", mapContextPGError(err))
+	}
+	return competitors, nil
+}
+
+func insertWebsiteSetupCompetitorsPG(
+	ctx context.Context,
+	tx pgx.Tx,
+	projectID uuid.UUID,
+	competitors []projctx.CompetitorInput,
+	author string,
+) error {
+	values := make([]string, 0, len(competitors))
+	args := make([]any, 0, len(competitors)*6+1)
+	for _, c := range competitors {
+		base := len(args) + 1
+		values = append(values, fmt.Sprintf("($%d::uuid, $%d::uuid, $%d::text, $%d::text, $%d::text, $%d::text)",
+			base, base+1, base+2, base+3, base+4, base+5))
+		args = append(args,
+			uuid.New(),
+			projectID,
+			domain.SanitizeNUL(c.Domain),
+			sanitizeStringPtr(c.Name),
+			sanitizeStringPtr(c.Notes),
+			author,
+		)
+	}
+	args = append(args, projectID)
+	projArg := len(args)
+
+	query := `
+		WITH candidate_competitors(id, project_id, domain, name, notes, updated_by) AS (
+			VALUES ` + strings.Join(values, ", ") + `
+		)
+		INSERT INTO public.project_competitors (
+			id, project_id, domain, name, notes, updated_at, updated_by
+		)
+		SELECT id, project_id, domain, name, notes, NOW(), updated_by
+		FROM candidate_competitors
+		WHERE NOT EXISTS (
+			SELECT 1 FROM public.project_competitors WHERE project_id = $` + fmt.Sprintf("%d", projArg) + `::uuid
+		)
+		ON CONFLICT (project_id, domain) DO NOTHING
+	`
+	if _, err := tx.Exec(ctx, query, args...); err != nil {
+		return mapContextPGError(err)
+	}
+	return nil
+}
+
 func lockActiveProjectPG(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) (projects.Project, error) {
 	return scanProject(tx.QueryRow(ctx, `
 		SELECT `+projectSelectCols+`

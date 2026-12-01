@@ -1,0 +1,25 @@
+{
+  "vendor": "openrouter",
+  "name": "rate-limited-429",
+  "provenance": "OpenRouter/OpenAI-compatible HTTP 429 rate-limit refusal reference; synthetic, sanitized",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/chat/completions",
+    "headers": {
+      "Authorization": "Bearer *"
+    }
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "Content-Type": "application/json",
+      "Retry-After": "10"
+    },
+    "body": {
+      "error": {
+        "message": "Rate limit exceeded for model.",
+        "code": 429
+      }
+    }
+  }
+}

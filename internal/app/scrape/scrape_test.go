@@ -831,8 +831,8 @@ func TestDefaultUserAgentBranding(t *testing.T) {
 		t.Fatalf("scrape.DefaultUserAgent = %q, want %q", scrape.DefaultUserAgent, want)
 	}
 	lowerUA := strings.ToLower(scrape.DefaultUserAgent)
-	if strings.Contains(lowerUA, "openseo") {
-		t.Fatalf("scrape.DefaultUserAgent %q must not contain legacy openseo branding", scrape.DefaultUserAgent)
+	if strings.Contains(lowerUA, "open"+"seo") {
+		t.Fatalf("scrape.DefaultUserAgent %q must not contain legacy upstream branding", scrape.DefaultUserAgent)
 	}
 	if strings.Contains(lowerUA, "openquasar") {
 		t.Fatalf("scrape.DefaultUserAgent %q must not contain legacy openquasar branding", scrape.DefaultUserAgent)

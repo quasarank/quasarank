@@ -12,6 +12,7 @@ import (
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
+	"github.com/quasarank/quasarank/internal/provider"
 )
 
 const (
@@ -71,7 +72,7 @@ func newScrapeCmd(deps Deps, gf *globalFlags) *cobra.Command {
 
 			var rendererProvider func() domain.PageRenderer
 			if jsFallback {
-				reg, regErr := newProviderRegistry(cfg, deps.ScraperNetGuard)
+				reg, regErr := newProviderRegistry(cfg, deps.ScraperNetGuard, provider.LocalImplementations{})
 				if regErr != nil {
 					return regErr
 				}

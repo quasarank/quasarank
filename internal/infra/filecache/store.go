@@ -115,6 +115,23 @@ func (s *Store) UpgradeReceipt(namespace, key string, schemaVersion int, ttl tim
 	return s.writeEnvelope(namespace, key, KindValue, schemaVersion, ttl, payload)
 }
 
+// Delete removes any cached value or receipt stored under (namespace, key).
+// Missing entries return nil; invalid namespace or empty root directory return
+// ErrInvalidNamespace or ErrEmptyRootDir respectively.
+func (s *Store) Delete(namespace, key string) error {
+	path, err := s.resolvePath(namespace, key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("filecache: delete cache entry: %w", err)
+	}
+	return nil
+}
+
 // PruneExpired walks <rootDir>/cache and removes expired, unreadable, or corrupt .json
 // entries while ignoring active .tmp-* files.
 func (s *Store) PruneExpired() (int, error) {

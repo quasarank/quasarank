@@ -91,7 +91,6 @@ func loopbackProviderRunner(srv *dummyvendor.Server, loopbackOnly bool) *Default
 		LoopbackOnly:      loopbackOnly,
 		PageSpeedEndpoint: srv.URL() + "/pagespeedonline/v5/runPagespeed",
 		DataForSEOBaseURL: srv.URL(),
-		TregBaseURL:       srv.URL() + "/call/dataforseo",
 	})
 }
 
@@ -100,7 +99,6 @@ func TestLighthouseRunner_LoopbackOnlyDefaultClientReachesLoopbackProviders(t *t
 	srv := dummyvendor.New(t)
 	srv.Enqueue(dummyvendor.Load(t, "pagespeed", "ok-200"))
 	srv.Enqueue(dummyvendor.Load(t, "dataforseo", "ok-200"))
-	srv.Enqueue(dummyvendor.Load(t, "treg", "ok-200"))
 	runner := loopbackProviderRunner(srv, true)
 	ctx := t.Context()
 
@@ -113,11 +111,6 @@ func TestLighthouseRunner_LoopbackOnlyDefaultClientReachesLoopbackProviders(t *t
 		DataForSEO: config.DataForSEOConfig{Login: goldenDFSLogin, Password: goldenDFSPass}}}}
 	if _, err := dfs.runDataForSEO(ctx, "http://127.0.0.1:7819/", "desktop"); err != nil {
 		t.Fatalf("runDataForSEO direct: %v", err)
-	}
-	treg := &lighthousePhaseRun{r: runner, cfg: config.Config{External: config.ExternalConfig{
-		Treg: config.TregConfig{Token: goldenTregToken}}}}
-	if _, err := treg.runDataForSEO(ctx, "http://127.0.0.1:7819/", "desktop"); err != nil {
-		t.Fatalf("runDataForSEO treg: %v", err)
 	}
 	srv.AssertPositiveCallBudget(t, 1)
 }

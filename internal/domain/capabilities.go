@@ -153,18 +153,58 @@ type OpportunityScorer interface {
 
 // --- 3. ai_visibility.evaluator ---
 
+// AIVisibilityBrandSpec carries structured target/competitor brand metadata for evaluation.
+type AIVisibilityBrandSpec struct {
+	Name     string   `json:"name"`
+	Domain   string   `json:"domain"`
+	Aliases  []string `json:"aliases,omitempty"`
+	IsTarget bool     `json:"is_target,omitempty"`
+}
+
+// AIVisibilityTextSpan locates a brand mention in cleaned answer text using
+// half-open UTF-16 code-unit offsets [Start, End) compatible with JavaScript String.slice.
+type AIVisibilityTextSpan struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// AIVisibilityTrendSummary carries optional matched-cells trend aggregates computed by an evaluator.
+type AIVisibilityTrendSummary struct {
+	Comparison       string   `json:"comparison"`
+	MatchedCells     int      `json:"matched_cells"`
+	CurrentCells     int      `json:"current_cells"`
+	PreviousCells    int      `json:"previous_cells"`
+	CurrentCoverage  float64  `json:"current_coverage"`
+	PreviousCoverage float64  `json:"previous_coverage"`
+	MentionRate      *float64 `json:"mention_rate,omitempty"`
+	CitationRate     *float64 `json:"citation_rate,omitempty"`
+	MentionChange    *float64 `json:"mention_change,omitempty"`
+	CitationChange   *float64 `json:"citation_change,omitempty"`
+}
+
 // AIVisibilityObservation carries one raw AI search response observation.
 type AIVisibilityObservation struct {
-	Prompt    string   `json:"prompt"`
-	Engine    string   `json:"engine,omitempty"`
-	Response  string   `json:"response"`
-	Citations []string `json:"citations,omitempty"`
+	Prompt        string   `json:"prompt"`
+	Engine        string   `json:"engine,omitempty"`
+	Response      string   `json:"response"`
+	Citations     []string `json:"citations,omitempty"`
+	ObservationID string   `json:"observation_id,omitempty"`
+	PromptID      string   `json:"prompt_id,omitempty"`
+	OutcomeStatus string   `json:"outcome_status,omitempty"`
+	Branded       *bool    `json:"branded,omitempty"`
+	LocationCode  int      `json:"location_code,omitempty"`
+	CountryCode   string   `json:"country_code,omitempty"`
+	LanguageCode  string   `json:"language_code,omitempty"`
+	Period        string   `json:"period,omitempty"`
+	RawMarkdown   string   `json:"raw_markdown,omitempty"`
 }
 
 // AIVisibilityEvaluatePayload carries brands and observations for AI visibility evaluation.
 type AIVisibilityEvaluatePayload struct {
 	Brands       []string                  `json:"brands"`
 	Observations []AIVisibilityObservation `json:"observations"`
+	BrandSpecs   []AIVisibilityBrandSpec   `json:"brand_specs,omitempty"`
+	ComputeTrend bool                      `json:"compute_trend,omitempty"`
 }
 
 // AIVisibilityEvaluateRequest is the typed request for AIVisibilityEvaluator.
@@ -175,15 +215,23 @@ type AIVisibilityEvaluateRequest struct {
 
 // AIVisibilityMatch summarizes brand mention and evaluation output.
 type AIVisibilityMatch struct {
-	Brand     string  `json:"brand"`
-	Mentioned bool    `json:"mentioned"`
-	Sentiment string  `json:"sentiment,omitempty"`
-	Score     float64 `json:"score,omitempty"`
+	Brand              string                 `json:"brand"`
+	Mentioned          bool                   `json:"mentioned"`
+	Sentiment          string                 `json:"sentiment,omitempty"`
+	Score              float64                `json:"score,omitempty"`
+	ObservationID      string                 `json:"observation_id,omitempty"`
+	BrandDomain        string                 `json:"brand_domain,omitempty"`
+	IsTargetBrand      *bool                  `json:"is_target_brand,omitempty"`
+	Cited              bool                   `json:"cited,omitempty"`
+	MatchSource        string                 `json:"match_source,omitempty"`
+	FirstMentionOffset *int                   `json:"first_mention_offset,omitempty"`
+	Spans              []AIVisibilityTextSpan `json:"spans,omitempty"`
 }
 
 // AIVisibilityEvaluateResult contains evaluated AI visibility matches.
 type AIVisibilityEvaluateResult struct {
-	Matches []AIVisibilityMatch `json:"matches,omitempty"`
+	Matches []AIVisibilityMatch       `json:"matches,omitempty"`
+	Trend   *AIVisibilityTrendSummary `json:"trend,omitempty"`
 }
 
 // AIVisibilityEvaluateResponse is the typed response for AIVisibilityEvaluator.
@@ -235,9 +283,12 @@ type SemanticProcessor interface {
 
 // SearchDataEnrichPayload carries keywords and geo settings for SERP data enrichment.
 type SearchDataEnrichPayload struct {
-	Keywords []string `json:"keywords"`
-	Country  string   `json:"country,omitempty"`
-	Language string   `json:"language,omitempty"`
+	Keywords           []string `json:"keywords"`
+	Country            string   `json:"country,omitempty"`
+	Language           string   `json:"language,omitempty"`
+	LocationCode       int      `json:"location_code,omitempty"`
+	LocationName       string   `json:"location_name,omitempty"`
+	IncludeClickstream bool     `json:"include_clickstream,omitempty"`
 }
 
 // SearchDataEnrichRequest is the typed request for SearchDataEnricher.
@@ -246,11 +297,23 @@ type SearchDataEnrichRequest struct {
 	Payload        SearchDataEnrichPayload `json:"payload"`
 }
 
+// MonthlySearchVolume holds one calendar month's search volume observation.
+type MonthlySearchVolume struct {
+	Year         int   `json:"year"`
+	Month        int   `json:"month"`
+	SearchVolume int64 `json:"search_volume"`
+}
+
 // EnrichedKeyword holds enriched search metrics for a keyword.
 type EnrichedKeyword struct {
-	Keyword      string  `json:"keyword"`
-	SearchVolume int64   `json:"search_volume,omitempty"`
-	Difficulty   float64 `json:"difficulty,omitempty"`
+	Keyword         string                `json:"keyword"`
+	SearchVolume    int64                 `json:"search_volume,omitempty"`
+	Difficulty      float64               `json:"difficulty,omitempty"`
+	CPC             *float64              `json:"cpc,omitempty"`
+	Competition     *float64              `json:"competition,omitempty"`
+	Intent          string                `json:"intent,omitempty"`
+	Source          string                `json:"source,omitempty"`
+	MonthlySearches []MonthlySearchVolume `json:"monthly_searches,omitempty"`
 }
 
 // SearchDataEnrichResult contains enriched keyword entries.

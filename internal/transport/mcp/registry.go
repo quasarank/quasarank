@@ -28,9 +28,9 @@ type ToolAnnotations struct {
 	OpenWorldHint   bool `json:"openWorldHint"`
 }
 
-// ToolDefinition describes one callable OpenSEO tool in the shared registry.
+// ToolDefinition describes one callable Quasarank MCP tool in the shared registry.
 type ToolDefinition struct {
-	Name              string           // Canonical snake_case OpenSEO tool name
+	Name              string           // Canonical snake_case MCP tool name
 	Title             string           // Human-readable display title for MCP clients
 	Description       string           // Actionable model-facing tool description
 	InputSchema       json.RawMessage  // Valid JSON Schema Draft 2020-12 object schema
@@ -51,7 +51,7 @@ type ToolOutput struct {
 	StructuredContent any            // Typed JSON-serializable payload matching OutputSchema
 	IsError           bool           // True for model-recoverable domain/validation errors
 	WidgetResourceURI string         // Non-empty ("ui://quasarank/research-v1.html") for widget tools in 30/50
-	Meta              map[string]any // Optional _meta entries (projectId, url, openSeoWidget)
+	Meta              map[string]any // Optional _meta entries (projectId, url, quasarankWidget)
 }
 
 // ListOptions filters and transforms tool definitions for different callers (MCP vs SAM).
@@ -62,7 +62,7 @@ type ListOptions struct {
 	ExcludeNames   []string // Optional denylist (e.g. SAM excludes list_projects, create_project, get_project_context)
 }
 
-// ToolRegistry is the single source of truth for all OpenSEO tools across MCP and SAM.
+// ToolRegistry is the single source of truth for all Quasarank tools across MCP and SAM.
 type ToolRegistry interface {
 	List(opts ListOptions) []ToolDefinition
 	Invoke(ctx context.Context, name string, args json.RawMessage) (ToolOutput, error)
@@ -132,20 +132,44 @@ type RegistryOptions struct {
 // Nil services are allowed for listing; handlers require them.
 type ToolDeps struct {
 	ProjectToolDeps
+	KeywordsToolDeps
 	AuditToolDeps
+	BacklinksToolDeps
+	DomainSerpToolDeps
+	AIVisToolDeps
 	Widgets *WidgetStore
 	Logger  *slog.Logger
 }
 
-// NewDefaultRegistry registers every implemented tool: the 11 Loop 1 tools
-// (4 projects plus 7 site_audit). When AuditToolDeps.ProjectLookup is unset it
-// uses ProjectToolDeps.Projects, so list_site_audits rejects unknown projects.
+// NewDefaultRegistry registers every implemented tool across the projects,
+// keywords, domain_serp (backlinks, domain overview/suggestions, SERP results,
+// SERP locations, SERP competitors), ai_visibility, and site_audit groups.
+// When ProjectLookup is unset on a tool group it falls back to
+// ProjectToolDeps.Projects so unknown project IDs return not_found consistently.
 func NewDefaultRegistry(deps ToolDeps) (*Registry, error) {
 	audits := deps.AuditToolDeps
 	if audits.ProjectLookup == nil && deps.Projects != nil {
 		audits.ProjectLookup = deps.Projects
 	}
-	defs := append(ProjectTools(deps.ProjectToolDeps), AuditTools(audits)...)
+	kw := deps.KeywordsToolDeps
+	if kw.ProjectLookup == nil && deps.Projects != nil {
+		kw.ProjectLookup = deps.Projects
+	}
+	bl := deps.BacklinksToolDeps
+	if bl.ProjectLookup == nil && deps.Projects != nil {
+		bl.ProjectLookup = deps.Projects
+	}
+	ds := deps.DomainSerpToolDeps
+	if ds.ProjectLookup == nil && deps.Projects != nil {
+		ds.ProjectLookup = deps.Projects
+	}
+	defs := make([]ToolDefinition, 0, 42)
+	defs = append(defs, ProjectTools(deps.ProjectToolDeps)...)
+	defs = append(defs, KeywordsTools(kw)...)
+	defs = append(defs, AuditTools(audits)...)
+	defs = append(defs, BacklinksTools(bl)...)
+	defs = append(defs, DomainSerpTools(ds)...)
+	defs = append(defs, AIVisTools(deps.AIVisToolDeps)...)
 	return NewRegistry(RegistryOptions{Logger: deps.Logger, Widgets: deps.Widgets}, defs...)
 }
 
@@ -319,7 +343,7 @@ func (r *Registry) Invoke(ctx context.Context, name string, args json.RawMessage
 	}
 	out.Text = TruncateText(out.Text)
 	// The resultId hint is appended after the budget so truncation never
-	// hides it (OpenSEO adds it as a separate text block).
+	// hides it; the hint stays visible even when the main table is truncated.
 	if err == nil && !out.IsError && out.StructuredContent != nil &&
 		rt.def.WidgetSource && r.widgets != nil && CallerFrom(ctx).SupportsApps {
 		out = r.widgets.Remember(ctx, name, args, out)

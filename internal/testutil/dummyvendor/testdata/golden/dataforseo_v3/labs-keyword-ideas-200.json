@@ -1,0 +1,125 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "labs-keyword-ideas-200",
+  "provenance": "DataForSEO v3 dataforseo_labs/google/keyword_ideas/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/keyword_ideas/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": ["0.keywords.0", "0.location_code", "0.language_code"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.01248,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000102",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.01248,
+          "path": ["v3", "dataforseo_labs", "google", "keyword_ideas", "live"],
+          "result_count": 1,
+          "data": {"keywords": ["b2b crm software"], "location_code": 2840, "language_code": "en"},
+          "result": [
+            {
+              "se_type": "google",
+              "total_count": 4,
+              "items_count": 4,
+              "items": [
+                {
+                  "se_type": "google",
+                  "keyword": "saas pipeline management",
+                  "keyword_info": {
+                    "search_volume": 3100,
+                    "cpc": 11.2,
+                    "competition": 0.59,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 3100}
+                    ]
+                  },
+                  "keyword_info_normalized_with_clickstream": {
+                    "search_volume": 3600,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 3600}
+                    ]
+                  },
+                  "keyword_properties": {
+                    "keyword_difficulty": 49
+                  },
+                  "search_intent_info": {
+                    "main_intent": "informational"
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "keyword": "revenue operations software",
+                  "keyword_info": {
+                    "search_volume": 2400,
+                    "cpc": 13.8,
+                    "competition": 0.62,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 2400}
+                    ]
+                  },
+                  "keyword_properties": {
+                    "keyword_difficulty": 54
+                  },
+                  "search_intent_info": {
+                    "main_intent": "commercial"
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "keyword": "b2b crm platform",
+                  "keyword_info": {
+                    "search_volume": 1500,
+                    "cpc": 10.0,
+                    "competition": 0.55,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 1500}
+                    ]
+                  },
+                  "keyword_properties": {
+                    "keyword_difficulty": 50
+                  },
+                  "search_intent_info": {
+                    "main_intent": "commercial"
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "keyword": "account based sales crm",
+                  "keyword_info": {
+                    "search_volume": 880,
+                    "cpc": 9.75,
+                    "competition": 0.48,
+                    "monthly_searches": [
+                      {"year": 2026, "month": 10, "search_volume": 880}
+                    ]
+                  },
+                  "keyword_properties": {
+                    "keyword_difficulty": 39
+                  },
+                  "search_intent_info": {
+                    "main_intent": "navigational"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

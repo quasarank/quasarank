@@ -20,7 +20,7 @@ In scope:
 
 Out of scope:
 
-- Third-party providers that Quasarank can call (DataForSEO, Google, OpenRouter, Treg, Context and others). Report those to the vendor.
+- Third-party providers that Quasarank can call (DataForSEO, Google, OpenRouter, Context and others). Report those to the vendor.
 - Deployments where you expose `127.0.0.1` services to the public internet without an authenticating reverse proxy.
 - Denial of service, load testing, and reports that only point out a missing rate limit.
 

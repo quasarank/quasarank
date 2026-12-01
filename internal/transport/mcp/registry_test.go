@@ -497,22 +497,118 @@ func TestCallerInfo_AuthorAndContext(t *testing.T) {
 	}
 }
 
-func TestRegistry_Loop1Catalog_ElevenToolsAndSchemaInvariants(t *testing.T) {
+func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 	reg, err := NewDefaultRegistry(ToolDeps{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("NewDefaultRegistry(nil services): %v", err)
 	}
-	listed := reg.List(ListOptions{IncludeWidgets: true})
-	groups := map[string]string{
-		"list_projects": "projects", "create_project": "projects", "get_project_context": "projects", "update_project_context": "projects",
-		"run_site_audit": "site_audit", "list_site_audits": "site_audit", "delete_site_audit": "site_audit", "get_audit_status": "site_audit",
-		"get_audit_issues": "site_audit", "get_audit_pages": "site_audit", "get_audit_lighthouse": "site_audit",
+	allListed := reg.List(ListOptions{IncludeWidgets: true})
+	const wantTotalTools = 42
+	if len(allListed) != wantTotalTools {
+		t.Fatalf("Loop 2 catalog has %d tools, want exact %d: %v", len(allListed), wantTotalTools, defNames(allListed))
 	}
-	if len(listed) != 11 {
-		t.Fatalf("Loop 1 catalog has %d tools, want 11: %v", len(listed), defNames(listed))
+
+	wantGroupCounts := map[string]int{
+		"projects":      6,
+		"keywords":      6,
+		"domain_serp":   7,
+		"ai_visibility": 16,
+		"site_audit":    7,
 	}
+	wantAllTools := map[string]string{
+		// Group 1: projects (6)
+		"list_projects":              "projects",
+		"create_project":             "projects",
+		"get_project_context":        "projects",
+		"update_project_context":     "projects",
+		"research_project_website":   "projects",
+		"save_project_website_setup": "projects",
+		// Group 2: keywords (6)
+		"list_saved_keywords":    "keywords",
+		"remove_saved_keywords":  "keywords",
+		"get_suggested_keywords": "keywords",
+		"research_keywords":      "keywords",
+		"save_keywords":          "keywords",
+		"get_keyword_metrics":    "keywords",
+		// Group 3: domain_serp (7)
+		"get_backlinks_overview":         "domain_serp",
+		"get_backlinks_profile":          "domain_serp",
+		"get_domain_overview":            "domain_serp",
+		"get_domain_keyword_suggestions": "domain_serp",
+		"get_serp_results":               "domain_serp",
+		"search_serp_locations":          "domain_serp",
+		"find_serp_competitors":          "domain_serp",
+		// Group 4: ai_visibility (16)
+		"get_ai_visibility_tracker":      "ai_visibility",
+		"generate_ai_visibility_prompts": "ai_visibility",
+		"save_ai_visibility_tracker":     "ai_visibility",
+		"estimate_ai_visibility_cost":    "ai_visibility",
+		"set_ai_visibility_schedule":     "ai_visibility",
+		"run_ai_visibility_check":        "ai_visibility",
+		"get_ai_visibility_run":          "ai_visibility",
+		"get_ai_visibility_results":      "ai_visibility",
+		"get_ai_visibility_answer":       "ai_visibility",
+		"get_ai_visibility_sources":      "ai_visibility",
+		"get_ai_visibility_trend":        "ai_visibility",
+		"export_ai_visibility_data":      "ai_visibility",
+		"explore_prompt":                 "ai_visibility",
+		"research_ai_visibility_prompts": "ai_visibility",
+		"complete_ai_research_setup":     "ai_visibility",
+		"update_ai_research_keywords":    "ai_visibility",
+		// Group 8: site_audit (7)
+		"run_site_audit":       "site_audit",
+		"list_site_audits":     "site_audit",
+		"delete_site_audit":    "site_audit",
+		"get_audit_status":     "site_audit",
+		"get_audit_issues":     "site_audit",
+		"get_audit_pages":      "site_audit",
+		"get_audit_lighthouse": "site_audit",
+	}
+
+	gotGroupCounts := make(map[string]int, len(wantGroupCounts))
+	byName := make(map[string]ToolDefinition, len(allListed))
+	widgetCount := 0
+	for _, def := range allListed {
+		byName[def.Name] = def
+		gotGroupCounts[def.Group]++
+		if def.IsWidget {
+			widgetCount++
+			t.Errorf("%s: widget tool must not be registered in Loop 2", def.Name)
+		}
+		if !slices.Contains(CanonicalGroups, def.Group) {
+			t.Errorf("%s: group %q is not a canonical group", def.Name, def.Group)
+		}
+		if strings.Contains(strings.ToLower(def.Name), "whoami") {
+			t.Errorf("whoami must not be registered")
+		}
+		if wantGroup, ok := wantAllTools[def.Name]; !ok {
+			t.Errorf("unexpected tool %q (group %q) in Loop 2 catalog", def.Name, def.Group)
+		} else if def.Group != wantGroup {
+			t.Errorf("%s: group = %q, want %q", def.Name, def.Group, wantGroup)
+		}
+		resolveDraft202012(t, def.Name+" input", def.InputSchema)
+		resolveDraft202012(t, def.Name+" output", def.OutputSchema)
+		if err := AssertOpenOutputSchema(def.OutputSchema); err != nil {
+			t.Errorf("%s: %v", def.Name, err)
+		}
+		if def.Annotations == nil {
+			t.Errorf("%s: annotations must not be nil", def.Name)
+		}
+	}
+	if widgetCount != 0 {
+		t.Errorf("widget tool count = %d, want 0", widgetCount)
+	}
+	if !reflect.DeepEqual(gotGroupCounts, wantGroupCounts) {
+		t.Errorf("Loop 2 group counts = %v, want %v", gotGroupCounts, wantGroupCounts)
+	}
+	for name, group := range wantAllTools {
+		if _, ok := byName[name]; !ok {
+			t.Errorf("Loop 2 tool %q (group %q) is missing", name, group)
+		}
+	}
+
 	type ann struct{ ro, destructive, openWorld, proj bool }
-	wantAnn := map[string]ann{
+	wantLoop1Ann := map[string]ann{
 		"list_projects":          {ro: true},
 		"create_project":         {},
 		"get_project_context":    {ro: true, proj: true},
@@ -525,40 +621,41 @@ func TestRegistry_Loop1Catalog_ElevenToolsAndSchemaInvariants(t *testing.T) {
 		"get_audit_pages":        {ro: true, proj: true},
 		"get_audit_lighthouse":   {ro: true, proj: true},
 	}
-	for _, def := range listed {
-		group, ok := groups[def.Name]
-		if !ok || def.Group != group {
-			t.Errorf("%s: unexpected tool or group %q", def.Name, def.Group)
+	for name, w := range wantLoop1Ann {
+		def, ok := byName[name]
+		if !ok {
+			t.Errorf("Loop 1 baseline tool %q is missing", name)
+			continue
 		}
-		if strings.Contains(strings.ToLower(def.Name), "whoami") {
-			t.Errorf("whoami must not be registered")
-		}
-		resolveDraft202012(t, def.Name+" input", def.InputSchema)
-		resolveDraft202012(t, def.Name+" output", def.OutputSchema)
-		if err := AssertOpenOutputSchema(def.OutputSchema); err != nil {
-			t.Errorf("%s: %v", def.Name, err)
-		}
-		w := wantAnn[def.Name]
 		wantA := ToolAnnotations{ReadOnlyHint: w.ro, DestructiveHint: w.destructive, OpenWorldHint: w.openWorld}
 		if def.Annotations == nil || *def.Annotations != wantA {
-			t.Errorf("%s: annotations = %+v, want %+v", def.Name, def.Annotations, wantA)
+			t.Errorf("%s: annotations = %+v, want %+v", name, def.Annotations, wantA)
 		}
 		if def.RequiresProjectID != w.proj {
-			t.Errorf("%s: RequiresProjectID = %v, want %v", def.Name, def.RequiresProjectID, w.proj)
+			t.Errorf("%s: RequiresProjectID = %v, want %v", name, def.RequiresProjectID, w.proj)
 		}
 	}
-	status := findDef(t, listed, "get_audit_status").Annotations
-	del := findDef(t, listed, "delete_site_audit").Annotations
-	run := findDef(t, listed, "run_site_audit").Annotations
+	status := findDef(t, allListed, "get_audit_status").Annotations
+	del := findDef(t, allListed, "delete_site_audit").Annotations
+	run := findDef(t, allListed, "run_site_audit").Annotations
 	if status.ReadOnlyHint || !del.DestructiveHint || !run.OpenWorldHint {
 		t.Errorf("annotations: status %+v delete %+v run %+v", status, del, run)
 	}
 
-	sam := reg.List(ListOptions{StripProjectID: true, ExcludeNames: []string{"list_projects", "create_project", "get_project_context"}})
-	if len(sam) != 8 {
-		t.Fatalf("SAM listing has %d tools, want 8: %v", len(sam), defNames(sam))
+	nonWidgets := reg.List(ListOptions{})
+	if len(nonWidgets) != wantTotalTools {
+		t.Fatalf("non-widget listing has %d tools, want exact %d", len(nonWidgets), wantTotalTools)
+	}
+	excluded := []string{"list_projects", "create_project", "get_project_context"}
+	sam := reg.List(ListOptions{StripProjectID: true, ExcludeNames: excluded})
+	const wantSAMTools = 39
+	if len(sam) != wantSAMTools {
+		t.Fatalf("SAM listing has %d tools, want exact %d: %v", len(sam), wantSAMTools, defNames(sam))
 	}
 	for _, def := range sam {
+		if slices.Contains(excluded, def.Name) {
+			t.Errorf("%s: excluded tool appeared in SAM listing", def.Name)
+		}
 		if strings.Contains(string(def.InputSchema), "projectId") || strings.Contains(string(def.OutputSchema), "projectId") {
 			t.Errorf("%s: SAM schema still mentions projectId", def.Name)
 		}

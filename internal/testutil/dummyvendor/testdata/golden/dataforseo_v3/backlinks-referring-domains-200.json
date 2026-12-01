@@ -1,0 +1,87 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "backlinks-referring-domains-200",
+  "provenance": "DataForSEO v3 backlinks/referring_domains/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/backlinks/referring_domains/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": [
+      "0.target",
+      "0.include_subdomains",
+      "0.include_indirect_links",
+      "0.exclude_internal_backlinks",
+      "0.backlinks_status_type",
+      "0.rank_scale",
+      "0.limit"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.024072,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "02020202-0000-0000-0000-000000000003",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.024072,
+          "path": ["v3", "backlinks", "referring_domains", "live"],
+          "result_count": 1,
+          "data": {
+            "target": "example.com",
+            "limit": 50,
+            "rank_scale": "one_hundred"
+          },
+          "result": [
+            {
+              "target": "example.com",
+              "total_count": 2,
+              "items_count": 2,
+              "items": [
+                {
+                  "type": "backlinks_referring_domain",
+                  "domain": "docs.example.org",
+                  "rank": 74,
+                  "backlinks": 48,
+                  "backlinks_spam_score": 8,
+                  "referring_pages": 19,
+                  "referring_ips": 3,
+                  "referring_subnets": 2,
+                  "broken_backlinks": 1,
+                  "broken_pages": 0,
+                  "first_seen": "2022-05-10 08:00:00 +00:00",
+                  "lost_date": null
+                },
+                {
+                  "type": "backlinks_referring_domain",
+                  "domain": "news.example.net",
+                  "rank": 65,
+                  "backlinks": 17,
+                  "backlinks_spam_score": 15,
+                  "referring_pages": 6,
+                  "referring_ips": 2,
+                  "referring_subnets": 2,
+                  "broken_backlinks": 0,
+                  "broken_pages": 0,
+                  "first_seen": "2023-08-22 10:30:00 +00:00",
+                  "lost_date": null
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

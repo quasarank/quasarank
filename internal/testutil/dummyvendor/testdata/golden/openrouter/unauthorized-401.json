@@ -1,0 +1,24 @@
+{
+  "vendor": "openrouter",
+  "name": "unauthorized-401",
+  "provenance": "OpenRouter/OpenAI-compatible HTTP 401 authentication failure reference; synthetic, sanitized",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/chat/completions",
+    "headers": {
+      "Authorization": "Bearer *"
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "error": {
+        "message": "Invalid API key provided.",
+        "code": 401
+      }
+    }
+  }
+}

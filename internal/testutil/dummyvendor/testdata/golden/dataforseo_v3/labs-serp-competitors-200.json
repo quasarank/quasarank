@@ -1,0 +1,99 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "labs-serp-competitors-200",
+  "provenance": "DataForSEO v3 dataforseo_labs/google/serp_competitors/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/serp_competitors/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": ["0.keywords.0", "0.location_code", "0.language_code"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.01236,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000203",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.01236,
+          "path": ["v3", "dataforseo_labs", "google", "serp_competitors", "live"],
+          "result_count": 1,
+          "data": {
+            "keywords": ["b2b saas analytics platform", "b2b seo strategy guide"],
+            "location_code": 2840,
+            "language_code": "en",
+            "limit": 20
+          },
+          "result": [
+            {
+              "se_type": "google",
+              "seed_keywords": ["b2b saas analytics platform", "b2b seo strategy guide"],
+              "location_code": 2840,
+              "language_code": "en",
+              "total_count": 3,
+              "items_count": 3,
+              "items": [
+                {
+                  "se_type": "google",
+                  "domain": "alpha.example.org",
+                  "avg_position": 2.4,
+                  "median_position": 2.0,
+                  "rating": 88,
+                  "etv": 19450.5,
+                  "keywords_count": 2,
+                  "visibility": 0.64,
+                  "relevant_serp_items": 4,
+                  "keywords_positions": {
+                    "b2b saas analytics platform": [1],
+                    "b2b seo strategy guide": [3]
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "domain": "beta.example.net",
+                  "avg_position": 4.5,
+                  "median_position": 4.5,
+                  "rating": 72,
+                  "etv": 11200.0,
+                  "keywords_count": 2,
+                  "visibility": 0.41,
+                  "relevant_serp_items": 3,
+                  "keywords_positions": {
+                    "b2b saas analytics platform": [4],
+                    "b2b seo strategy guide": [5]
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "domain": "docs.example.com",
+                  "avg_position": 6.0,
+                  "median_position": 6.0,
+                  "rating": 58,
+                  "etv": 6420.25,
+                  "keywords_count": 1,
+                  "visibility": 0.25,
+                  "relevant_serp_items": 1,
+                  "keywords_positions": {
+                    "b2b seo strategy guide": [6]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
