@@ -92,10 +92,19 @@ func runMCPStdio(cmd *cobra.Command, deps Deps, gf *globalFlags) error {
 	defer svcs.Close()
 
 	reg, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
-		ProjectToolDeps: mcptransport.ProjectToolDeps{Projects: svcs.projects, Context: svcs.projCtx},
-		AuditToolDeps:   mcptransport.AuditToolDeps{Audits: svcs.audits},
-		Widgets:         mcptransport.NewWidgetStore(svcs.cache, svcs.projects, logger),
-		Logger:          logger,
+		ProjectToolDeps:    mcptransport.ProjectToolDeps{Projects: svcs.projects, Context: svcs.projCtx, Website: svcs.website},
+		KeywordsToolDeps:   mcptransport.KeywordsToolDeps{Keywords: svcs.keywords},
+		AuditToolDeps:      mcptransport.AuditToolDeps{Audits: svcs.audits},
+		BacklinksToolDeps:  mcptransport.BacklinksToolDeps{Backlinks: svcs.backlinks},
+		DomainSerpToolDeps: mcptransport.DomainSerpToolDeps{DomainIntel: svcs.domainIntel, Locations: svcs.locations},
+		AIVisToolDeps: mcptransport.AIVisToolDeps{
+			Config:   svcs.aivisConfig,
+			Results:  svcs.aivisResults,
+			Research: svcs.aivisResearch,
+			Explorer: svcs.aivisExplorer,
+		},
+		Widgets: mcptransport.NewWidgetStore(svcs.cache, svcs.projects, logger),
+		Logger:  logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build mcp tool registry: %w", err)

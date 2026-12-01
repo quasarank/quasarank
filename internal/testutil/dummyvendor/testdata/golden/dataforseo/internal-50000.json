@@ -1,7 +1,7 @@
 {
   "vendor": "dataforseo",
   "name": "internal-50000",
-  "provenance": "DataForSEO v3 on_page/lighthouse/live/json reference; status code and message from the MIT-licensed open-seo v0.1.31 src/server/lib/dataforseo/envelope.test.ts; synthetic",
+  "provenance": "DataForSEO v3 on_page/lighthouse/live/json synthetic envelope fixture (see module NOTICE)",
   "request": {
     "method": "POST",
     "path": "/v3/on_page/lighthouse/live/json",

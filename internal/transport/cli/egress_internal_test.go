@@ -12,6 +12,7 @@ import (
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
+	"github.com/quasarank/quasarank/internal/provider"
 )
 
 func modeCfg(mode string) config.Config {
@@ -116,7 +117,7 @@ func TestNewProviderRegistry_RemoteSlotFollowsEgressMode(t *testing.T) {
 			FallbackPolicy: config.FallbackPolicyFailClosed,
 			Capabilities:   caps,
 		}
-		reg, err := newProviderRegistry(cfg, nil)
+		reg, err := newProviderRegistry(cfg, nil, provider.LocalImplementations{})
 		if err != nil {
 			t.Fatalf("newProviderRegistry(%q): %v", mode, err)
 		}

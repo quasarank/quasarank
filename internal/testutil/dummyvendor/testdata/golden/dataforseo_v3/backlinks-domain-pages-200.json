@@ -1,0 +1,83 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "backlinks-domain-pages-200",
+  "provenance": "DataForSEO v3 backlinks/domain_pages_summary/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/backlinks/domain_pages_summary/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": [
+      "0.target",
+      "0.include_subdomains",
+      "0.include_indirect_links",
+      "0.exclude_internal_backlinks",
+      "0.backlinks_status_type",
+      "0.rank_scale",
+      "0.limit"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.024072,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "02020202-0000-0000-0000-000000000004",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.024072,
+          "path": ["v3", "backlinks", "domain_pages_summary", "live"],
+          "result_count": 1,
+          "data": {
+            "target": "example.com",
+            "limit": 50,
+            "rank_scale": "one_hundred"
+          },
+          "result": [
+            {
+              "target": "example.com",
+              "total_count": 2,
+              "items_count": 2,
+              "items": [
+                {
+                  "type": "backlinks_domain_pages_summary_item",
+                  "url": "https://example.com/docs/api",
+                  "rank": 62,
+                  "backlinks": 520,
+                  "referring_domains": 88,
+                  "referring_main_domains": 84,
+                  "referring_pages": 310,
+                  "broken_backlinks": 2,
+                  "backlinks_spam_score": 11,
+                  "first_seen": "2021-01-12 00:00:00 +00:00"
+                },
+                {
+                  "type": "backlinks_domain_pages_summary_item",
+                  "url": "https://example.com/docs/sdk",
+                  "rank": 55,
+                  "backlinks": 210,
+                  "referring_domains": 41,
+                  "referring_main_domains": 39,
+                  "referring_pages": 135,
+                  "broken_backlinks": 0,
+                  "backlinks_spam_score": 9,
+                  "first_seen": "2022-04-03 00:00:00 +00:00"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

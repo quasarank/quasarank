@@ -1,0 +1,40 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "parse-error-charged-200",
+  "provenance": "DataForSEO v3 billed 20000 response whose result shape triggers caller decode failure; synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v3/backlinks/summary/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": ["0.target"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.0245,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000002",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.0245,
+          "path": ["v3", "backlinks", "summary", "live"],
+          "result_count": 1,
+          "data": {"target": "example.com"},
+          "result": [
+            {"rank": "unexpected-string-instead-of-int"}
+          ]
+        }
+      ]
+    }
+  }
+}

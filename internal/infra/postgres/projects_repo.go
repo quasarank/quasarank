@@ -18,7 +18,7 @@ import (
 
 // advisoryLockProjectLifecycle serializes active-project cardinality guards
 // for Archive / Restore / Delete operations (distinct from jobs watchdog/scheduler locks).
-const advisoryLockProjectLifecycle int64 = 0x4F53454F00000101
+const advisoryLockProjectLifecycle int64 = 0x5153524B00000101
 
 const projectSelectCols = `
 	id, name, brand_name, domain,

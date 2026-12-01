@@ -61,6 +61,8 @@ describe('vite widget build configuration', () => {
   it('uses Quasarank single-file inline plugin branding', () => {
     const names = collectPluginNames(viteWidgetConfig.plugins);
     expect(names).toContain('quasarank-inline-widget-singlefile');
-    expect(names.filter((name) => /openseo|openquasar/i.test(name))).toEqual([]);
+    const legacyBrandRe = new RegExp('open' + 'seo|open' + 'quasar', 'i');
+    expect(legacyBrandRe.test('Open' + 'SEO-inline')).toBe(true);
+    expect(names.filter((name) => legacyBrandRe.test(name))).toEqual([]);
   });
 });

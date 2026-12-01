@@ -23,9 +23,9 @@ const (
 	DefaultGracefulReleaseLimit = 8 * time.Second
 	DefaultMisfireGraceWindow   = 5 * time.Minute
 
-	// Deterministic 64-bit PostgreSQL session advisory lock identifiers (ASCII "OSEO" prefix).
-	AdvisoryLockWatchdog  int64 = 0x4F53454F00000001 // 5716001386320166913
-	AdvisoryLockScheduler int64 = 0x4F53454F00000002 // 5716001386320166914
+	// Deterministic 64-bit PostgreSQL session advisory lock identifiers (ASCII "QSRK" prefix).
+	AdvisoryLockWatchdog  int64 = 0x5153524B00000001 // 5860118022215172097
+	AdvisoryLockScheduler int64 = 0x5153524B00000002 // 5860118022215172098
 
 	JobTypeMaintenancePrune = "maintenance_prune"
 

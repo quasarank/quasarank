@@ -1,0 +1,92 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "serp-organic-task-post-200",
+  "provenance": "DataForSEO v3 serp/google/organic/task_post 3-read batch reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/serp/google/organic/task_post",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": [
+      "0.keyword",
+      "1.keyword",
+      "2.keyword",
+      "0.device",
+      "0.os",
+      "0.depth"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.0036,
+      "tasks_count": 3,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000201",
+          "status_code": 20100,
+          "status_message": "Task Created.",
+          "cost": 0.0012,
+          "path": ["v3", "serp", "google", "organic", "task_post"],
+          "result_count": 0,
+          "data": {
+            "keyword": "b2b crm software",
+            "location_code": 2840,
+            "language_code": "en",
+            "device": "desktop",
+            "os": "windows",
+            "depth": 10,
+            "priority": 2
+          },
+          "result": null
+        },
+        {
+          "id": "01010101-0000-0000-0000-000000000202",
+          "status_code": 20100,
+          "status_message": "Task Created.",
+          "cost": 0.0012,
+          "path": ["v3", "serp", "google", "organic", "task_post"],
+          "result_count": 0,
+          "data": {
+            "keyword": "b2b crm software",
+            "location_code": 2840,
+            "language_code": "en",
+            "device": "desktop",
+            "os": "windows",
+            "depth": 10,
+            "priority": 2
+          },
+          "result": null
+        },
+        {
+          "id": "01010101-0000-0000-0000-000000000203",
+          "status_code": 20100,
+          "status_message": "Task Created.",
+          "cost": 0.0012,
+          "path": ["v3", "serp", "google", "organic", "task_post"],
+          "result_count": 0,
+          "data": {
+            "keyword": "b2b crm software",
+            "location_code": 2840,
+            "language_code": "en",
+            "device": "desktop",
+            "os": "windows",
+            "depth": 10,
+            "priority": 2
+          },
+          "result": null
+        }
+      ]
+    }
+  }
+}

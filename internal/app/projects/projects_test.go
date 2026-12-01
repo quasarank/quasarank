@@ -194,7 +194,7 @@ func TestNormalizeDomain(t *testing.T) {
 		{in: "  HTTPS://WWW.Example.COM./path?q=1 ", want: "example.com"},
 		{in: "sub.example.co.uk", want: "sub.example.co.uk"},
 		{in: "http://example.org:8080/a/b#c", want: "example.org"},
-		{in: "WWW.OpenSEO.io", want: "openseo.io"},
+		{in: "WWW.ExampleSaaS.io", want: "examplesaas.io"},
 		{in: "myblog.github.io", want: "myblog.github.io"},
 	}
 	for _, tc := range validCases {

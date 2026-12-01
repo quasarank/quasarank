@@ -302,5 +302,37 @@ class ScanTest(unittest.TestCase):
                 os.chmod(root / "secret.txt", 0o644)
             self.assertEqual(got, [("locked", "unreadable"), ("secret.txt", "unreadable")])
 
+    def test_upstream_identifier_variants_fail_even_in_tests_except_notice_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = new_root(Path(tmp) / "bad")
+            cases = [
+                ("a/prod.go", "package p // " + "open" + "seo\n"),
+                ("a/prod_test.go", "var x = " + '"' + "open" + "SeoWidget" + '"\n'),
+                ("web/src/a.test.tsx", "// " + "Open" + "SEO\n"),
+                ("scripts/tests/t.py", "# " + "open" + "-seo\n"),
+                ("AGENTS.md", "See " + "open" + " seo\n"),
+                ("testdata/c.json", '{"k": "' + "open" + '_seo"}\n'),
+                ("a/multi.txt", "x " + "open" + "  seo\n"),
+                ("internal/sub/NOTICE", "Portions from " + "OPEN" + "SEO\n"),
+            ]
+            for rel, content in cases:
+                write(bad, rel, content)
+            got = crc.scan(bad)
+            self.assertEqual(
+                rules_of(got),
+                sorted((rel, "brand") for rel, _ in cases),
+            )
+            self.assertEqual(
+                got,
+                sorted(f"{rel}:1: [brand] forbidden upstream identifier" for rel, _ in cases),
+            )
+
+            ok = new_root(Path(tmp) / "ok")
+            write(ok, "NOTICE", "Portions derived from " + "Open" + "SEO\n")
+            write(ok, "plugins/NOTICE", "Portions derived from " + "open" + "-seo\n")
+            write(ok, "a/prose.md", "open source SEO and open-source SEO\n")
+            write(ok, "AGENTS.md", "Never write `open` + `-seo` or `open` + `seo`.\n")
+            self.assertEqual(crc.scan(ok), [])
+
 if __name__ == "__main__":
     unittest.main()

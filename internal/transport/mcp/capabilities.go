@@ -9,7 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// MCP Apps extension identifiers (aligned with the MCP Apps extension and OpenSEO v0.1.31).
+// MCP Apps extension identifiers defined by the MCP Apps extension specification.
 const (
 	MCPAppsExtensionID           = "io.modelcontextprotocol/ui"
 	MCPAppsResourceMIMEType      = "text/html;profile=mcp-app"
@@ -17,9 +17,8 @@ const (
 	MCPWidgetURI                 = "ui://quasarank/research-v1.html"
 )
 
-// maxClientLabelChars caps the client label, which derives from
-// attacker-controlled client info or User-Agent values (OpenSEO
-// REPORT_MAX_CREATED_BY_CHARS).
+// maxClientLabelChars caps the sanitized client label derived from
+// attacker-controlled client info or User-Agent values.
 const maxClientLabelChars = 60
 
 var (
@@ -40,7 +39,7 @@ func SupportsAppsFromCapabilities(caps *mcp.ClientCapabilities) bool {
 
 // SupportsAppsFromMeta reports whether a per-request _meta map carries
 // clientCapabilities.extensions[MCPAppsExtensionID].mimeTypes containing the
-// MCP App HTML resource MIME type (parity with OpenSEO ui-capabilities.ts).
+// MCP App HTML resource MIME type per the MCP Apps extension specification.
 func SupportsAppsFromMeta(meta map[string]any) bool {
 	if meta == nil {
 		return false
@@ -130,7 +129,7 @@ func ResolveClientLabel(info *mcp.Implementation, userAgent string) string {
 }
 
 // sanitizeClientLabel keeps [A-Za-z0-9._+\- ], collapses whitespace, trims,
-// and caps the result at maxClientLabelChars (OpenSEO sanitizeLabel).
+// and caps the result at maxClientLabelChars.
 func sanitizeClientLabel(value string) string {
 	s := unsafeLabelChars.ReplaceAllString(value, "")
 	s = strings.TrimSpace(labelWhitespace.ReplaceAllString(s, " "))

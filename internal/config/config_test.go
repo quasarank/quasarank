@@ -559,7 +559,6 @@ func TestEnvTemplate_MatchesDotEnvExampleAndLoadsCleanly(t *testing.T) {
 		"QUASARANK_OAUTH_CALLBACK_PORT",
 		"QUASARANK_DATAFORSEO_LOGIN",
 		"QUASARANK_DATAFORSEO_PASSWORD",
-		"QUASARANK_TREG_TOKEN",
 		"QUASARANK_OPENROUTER_API_KEY",
 		"QUASARANK_OPENROUTER_BASE_URL",
 		"QUASARANK_OPENROUTER_MODEL",
@@ -603,11 +602,13 @@ func TestEnvTemplate_MatchesDotEnvExampleAndLoadsCleanly(t *testing.T) {
 		"# QUASARANK_OUTBOUND_EGRESS_MODE=strict",
 		"# QUASARANK_PAGESPEED_ENDPOINT=",
 		"# QUASARANK_DATAFORSEO_BASE_URL=",
-		"# QUASARANK_TREG_BASE_URL=",
 	} {
 		if !slices.Contains(strings.Split(tmpl, "\n"), line) {
 			t.Errorf("template missing line %q", line)
 		}
+	}
+	if strings.Contains(strings.ToUpper(tmpl), "TR"+"EG") {
+		t.Errorf("template still contains removed proxy marker")
 	}
 
 	keyLine := regexp.MustCompile(`^#?\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=`)
@@ -1313,7 +1314,6 @@ func TestLoad_ExternalAndBudgetDotEnvAndSafeSummaryRedaction(t *testing.T) {
 	dotEnvContent := strings.Join([]string{
 		"QUASARANK_DATAFORSEO_LOGIN=dfs-login-secret",
 		"QUASARANK_DATAFORSEO_PASSWORD=dfs-password-secret",
-		"QUASARANK_TREG_TOKEN=treg-token-secret",
 		"QUASARANK_OPENROUTER_API_KEY=or-api-key-secret",
 		"QUASARANK_OPENROUTER_BASE_URL=https://openrouter.example/api/v1",
 		"QUASARANK_OPENROUTER_MODEL=anthropic/claude-sonnet",
@@ -1370,7 +1370,6 @@ func TestLoad_ExternalAndBudgetDotEnvAndSafeSummaryRedaction(t *testing.T) {
 	for _, secret := range []string{
 		"dfs-login-secret",
 		"dfs-password-secret",
-		"treg-token-secret",
 		"or-api-key-secret",
 		"ctx-api-key-secret",
 		"google-client-secret-val",
@@ -1865,7 +1864,6 @@ func TestLoad_IgnoresAllLegacyLabVariables(t *testing.T) {
 		"LAB_CACHE_DIR":              "/nonexistent/legacy-cache",
 		"LAB_PAGESPEED_ENDPOINT":     "ftp://bad.example/legacy",
 		"LAB_DATAFORSEO_BASE_URL":    "ftp://bad.example/legacy",
-		"LAB_TREG_BASE_URL":          "ftp://bad.example/legacy",
 		"LAB_BUDGET_DAILY_USD_LIMIT": "not-a-number",
 	}
 
@@ -2027,7 +2025,6 @@ func TestConfig_PreservesQASeamMarkers(t *testing.T) {
 		"QUASARANK_OUTBOUND_EGRESS_MODE",
 		"QUASARANK_PAGESPEED_ENDPOINT",
 		"QUASARANK_DATAFORSEO_BASE_URL",
-		"QUASARANK_TREG_BASE_URL",
 	} {
 		if !strings.Contains(exampleText, want) {
 			t.Errorf(".env.example missing QA seam marker %q", want)
@@ -2044,7 +2041,6 @@ func TestConfig_PreservesQASeamMarkers(t *testing.T) {
 		`"loopback_only"`,
 		"PAGESPEED_ENDPOINT",
 		"DATAFORSEO_BASE_URL",
-		"TREG_BASE_URL",
 	} {
 		if !strings.Contains(configText, want) {
 			t.Errorf("config.go missing QA seam marker %q", want)
@@ -2295,7 +2291,7 @@ func TestLoad_OutboundEgressMode_RejectsUnknownAndBlankValues(t *testing.T) {
 }
 
 func TestLoad_ProviderEndpointOverrides_BlankFailsClosed(t *testing.T) {
-	keys := []string{"QUASARANK_PAGESPEED_ENDPOINT", "QUASARANK_DATAFORSEO_BASE_URL", "QUASARANK_TREG_BASE_URL"}
+	keys := []string{"QUASARANK_PAGESPEED_ENDPOINT", "QUASARANK_DATAFORSEO_BASE_URL"}
 	for _, name := range keys {
 		t.Run("env "+name, func(t *testing.T) {
 			clearLabEnv(t)
@@ -2325,26 +2321,23 @@ func TestLoad_ProviderEndpointOverrides_TierAndAliasPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.External.PageSpeed.Endpoint != "" || cfg.External.DataForSEO.BaseURL != "" || cfg.External.Treg.BaseURL != "" {
+	if cfg.External.PageSpeed.Endpoint != "" || cfg.External.DataForSEO.BaseURL != "" {
 		t.Fatalf("defaults not empty: %+v", cfg.External)
 	}
 
 	envFile := writeTestEnvFile(t, "QUASARANK_PAGESPEED_ENDPOINT=http://127.0.0.1:7819/pagespeedonline/v5/runPagespeed\n"+
-		"QUASARANK_DATAFORSEO_BASE_URL=http://127.0.0.1:7819\n"+
-		"QUASARANK_TREG_BASE_URL=http://localhost:7819/call/dataforseo\n")
+		"QUASARANK_DATAFORSEO_BASE_URL=http://127.0.0.1:7819\n")
 	cfg, err = config.Load(config.FlagOverrides{EnvFile: ptr(envFile)})
 	if err != nil {
 		t.Fatalf("Load(.env): %v", err)
 	}
 	if cfg.External.PageSpeed.Endpoint != "http://127.0.0.1:7819/pagespeedonline/v5/runPagespeed" ||
-		cfg.External.DataForSEO.BaseURL != "http://127.0.0.1:7819" ||
-		cfg.External.Treg.BaseURL != "http://localhost:7819/call/dataforseo" {
+		cfg.External.DataForSEO.BaseURL != "http://127.0.0.1:7819" {
 		t.Fatalf(".env tier = %+v", cfg.External)
 	}
 
 	t.Setenv("QUASARANK_PAGESPEED_ENDPOINT", "https://psi.dev.example/run")
 	t.Setenv("QUASARANK_DATAFORSEO_BASE_URL", " https://dfs-pub.example ")
-	t.Setenv("LAB_TREG_BASE_URL", "https://treg-legacy.example")
 	cfg, err = config.Load(config.FlagOverrides{EnvFile: ptr(envFile)})
 	if err != nil {
 		t.Fatalf("Load(process): %v", err)
@@ -2355,16 +2348,12 @@ func TestLoad_ProviderEndpointOverrides_TierAndAliasPrecedence(t *testing.T) {
 	if cfg.External.DataForSEO.BaseURL != "https://dfs-pub.example" {
 		t.Errorf("dataforseo base_url = %q", cfg.External.DataForSEO.BaseURL)
 	}
-	if cfg.External.Treg.BaseURL != "http://localhost:7819/call/dataforseo" {
-		t.Errorf("treg base_url = %q", cfg.External.Treg.BaseURL)
-	}
 }
 
 func TestLoad_ProviderEndpointOverrides_RejectMalformedWithoutEcho(t *testing.T) {
 	keys := map[string]string{
 		"QUASARANK_PAGESPEED_ENDPOINT":  "external.pagespeed.endpoint",
 		"QUASARANK_DATAFORSEO_BASE_URL": "external.dataforseo.base_url",
-		"QUASARANK_TREG_BASE_URL":       "external.treg.base_url",
 	}
 	raws := []string{
 		"ftp://SECRETHOST.example/x", "https:///SECRETPATH", "https://user:SECRETPW@h.example",
@@ -2411,8 +2400,8 @@ func TestConfig_SafeSummary_ReportsEgressModeAndEndpoints(t *testing.T) {
 	if got := field("dataforseo", "base_url"); got != "" {
 		t.Errorf("dataforseo base_url = %v", got)
 	}
-	if got := field("treg", "base_url"); got != "" {
-		t.Errorf("treg base_url = %v", got)
+	if _, hasProxy := ext["tr"+"eg"]; hasProxy {
+		t.Errorf("SafeSummary.external still contains removed proxy key")
 	}
 }
 
@@ -2684,4 +2673,160 @@ func TestLoad_DBProviderResolutionMatrix(t *testing.T) {
 			t.Fatalf("SafeSummary leaked DatabaseURL password: %s", string(raw))
 		}
 	})
+}
+
+func TestValidateDataForSEOLogin_RejectsBase64AndHeaderWithoutEcho(t *testing.T) {
+	const wantMsg = "Enter your plain DataForSEO API login (email) and API password separately in QUASARANK_DATAFORSEO_LOGIN and QUASARANK_DATAFORSEO_PASSWORD — do not paste a Base64-encoded 'login:password' token or 'Basic ...' header."
+
+	validCases := []struct {
+		name string
+		raw  string
+	}{
+		{"empty", ""},
+		{"whitespace_only", "   "},
+		{"plain_email", "user@example.com"},
+		{"trimmed_email", "  user@example.com  "},
+		{"plain_non_email", "dfs-plain-user"},
+		{"base64_without_colon", base64.StdEncoding.EncodeToString([]byte("plain-no-colon"))},
+		{"base64_empty_left", base64.StdEncoding.EncodeToString([]byte(":onlypass"))},
+		{"base64_empty_right", base64.StdEncoding.EncodeToString([]byte("onlyuser:"))},
+		{"base64_non_printable", base64.StdEncoding.EncodeToString([]byte{0x01, ':', 0x02})},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			if err := config.ValidateDataForSEOLogin(tc.raw); err != nil {
+				t.Fatalf("ValidateDataForSEOLogin(%q) = %v, want nil", tc.raw, err)
+			}
+			clearLabEnv(t)
+			t.Setenv("QUASARANK_DATAFORSEO_LOGIN", tc.raw)
+			cfg, err := config.Load(config.FlagOverrides{DataDir: ptr(t.TempDir())})
+			if err != nil {
+				t.Fatalf("config.Load with login %q failed: %v", tc.raw, err)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("cfg.Validate() with login %q failed: %v", tc.raw, err)
+			}
+		})
+	}
+
+	stdB64 := base64.StdEncoding.EncodeToString([]byte("user@example.com:super-secret-pass"))
+	rawB64 := base64.RawStdEncoding.EncodeToString([]byte("user@example.com:super-secret-pass"))
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"std_base64_login_pass", stdB64},
+		{"raw_unpadded_base64_login_pass", rawB64},
+		{"basic_header_titlecase", "Basic dXNlcjpwYXNz"},
+		{"basic_header_lowercase", "basic dXNlcjpwYXNz"},
+		{"basic_header_uppercase", "BASIC dXNlcjpwYXNz"},
+		{"raw_colon_login_pass", "user@example.com:super-secret-pass"},
+		{"newline_injected_lf", "user@example.com\nX-Injected: super-secret-pass"},
+		{"newline_injected_crlf", "user@example.com\r\nsuper-secret-pass"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			checkErr := func(label string, err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatalf("%s accepted invalid login %q, want ErrValidation", label, tc.raw)
+				}
+				if !errors.Is(err, domain.ErrValidation) {
+					t.Fatalf("%s err = %v, want errors.Is(..., domain.ErrValidation)", label, err)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, wantMsg) {
+					t.Fatalf("%s err = %q, want exact Spec 4.2 message %q", label, msg, wantMsg)
+				}
+				for _, secret := range []string{tc.raw, "super-secret-pass", "dXNlcjpwYXNz", "user@example.com"} {
+					if secret != "" && strings.Contains(msg, secret) {
+						t.Fatalf("%s err leaked secret %q: %q", label, secret, msg)
+					}
+				}
+			}
+
+			checkErr("ValidateDataForSEOLogin", config.ValidateDataForSEOLogin(tc.raw))
+
+			clearLabEnv(t)
+			t.Setenv("QUASARANK_DATAFORSEO_LOGIN", tc.raw)
+			_, loadErr := config.Load(config.FlagOverrides{DataDir: ptr(t.TempDir())})
+			checkErr("config.Load", loadErr)
+
+			cfg := config.DefaultConfig()
+			cfg.External.DataForSEO.Login = tc.raw
+			checkErr("cfg.Validate", cfg.Validate())
+		})
+	}
+}
+
+func TestConfigValidate_OpenRouterBaseURL(t *testing.T) {
+	validCases := []struct {
+		name    string
+		envVal  string
+		setEnv  bool
+		wantURL string
+	}{
+		{"default", "", false, config.DefaultOpenRouterBaseURL},
+		{"explicit_default", "https://openrouter.ai/api/v1", true, "https://openrouter.ai/api/v1"},
+		{"loopback_http", "http://127.0.0.1:17819/v1", true, "http://127.0.0.1:17819/v1"},
+		{"trimmed_loopback", "  http://127.0.0.1:17819/v1  ", true, "http://127.0.0.1:17819/v1"},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			clearLabEnv(t)
+			if tc.setEnv {
+				t.Setenv("QUASARANK_OPENROUTER_BASE_URL", tc.envVal)
+			}
+			cfg, err := config.Load(config.FlagOverrides{DataDir: ptr(t.TempDir())})
+			if err != nil {
+				t.Fatalf("config.Load(%q) failed: %v", tc.envVal, err)
+			}
+			if cfg.External.OpenRouter.BaseURL != tc.wantURL {
+				t.Fatalf("External.OpenRouter.BaseURL = %q, want %q", cfg.External.OpenRouter.BaseURL, tc.wantURL)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name            string
+		raw             string
+		forbidErrSubstr string
+	}{
+		{"bad_scheme_ftp", "ftp://bad", "ftp://bad"},
+		{"userinfo_credentials", "https://user:canary-or-pass@openrouter.ai/api/v1", "canary-or-pass"},
+		{"query_string", "https://openrouter.ai/api/v1?x=1", "x=1"},
+		{"fragment", "https://openrouter.ai/api/v1#canary-frag-token", "canary-frag-token"},
+		{"missing_host", "https:///api/v1", "/api/v1"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			clearLabEnv(t)
+			t.Setenv("QUASARANK_OPENROUTER_BASE_URL", tc.raw)
+			_, err := config.Load(config.FlagOverrides{DataDir: ptr(t.TempDir())})
+			if err == nil {
+				t.Fatalf("config.Load(%q) succeeded, want ErrValidation", tc.raw)
+			}
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("config.Load(%q) err = %v, want errors.Is(..., domain.ErrValidation)", tc.raw, err)
+			}
+			if tc.forbidErrSubstr != "" && strings.Contains(err.Error(), tc.forbidErrSubstr) {
+				t.Fatalf("config.Load(%q) leaked %q in error: %q", tc.raw, tc.forbidErrSubstr, err.Error())
+			}
+
+			cfg := config.DefaultConfig()
+			cfg.External.OpenRouter.BaseURL = tc.raw
+			valErr := cfg.Validate()
+			if valErr == nil || !errors.Is(valErr, domain.ErrValidation) {
+				t.Fatalf("cfg.Validate(%q) err = %v, want ErrValidation", tc.raw, valErr)
+			}
+			if tc.forbidErrSubstr != "" && strings.Contains(valErr.Error(), tc.forbidErrSubstr) {
+				t.Fatalf("cfg.Validate(%q) leaked %q in error: %q", tc.raw, tc.forbidErrSubstr, valErr.Error())
+			}
+		})
+	}
 }

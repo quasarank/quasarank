@@ -336,7 +336,7 @@ func TestCapabilities_SupportsAppsDetectionAndClientLabels(t *testing.T) {
 			}
 		}
 
-		openSEOMeta := map[string]any{
+		uiExtMeta := map[string]any{
 			MCPClientCapabilitiesMetaKey: map[string]any{
 				"extensions": map[string]any{MCPAppsExtensionID: appsExtension(MCPAppsResourceMIMEType)},
 			},
@@ -347,11 +347,11 @@ func TestCapabilities_SupportsAppsDetectionAndClientLabels(t *testing.T) {
 			want bool
 		}{
 			{"nil", nil, false},
-			{"openseo shape", openSEOMeta, true},
+			{"mcp apps extension shape", uiExtMeta, true},
 			{"typed capabilities value", map[string]any{MCPClientCapabilitiesMetaKey: yes}, true},
 			{"wrong mime", map[string]any{MCPClientCapabilitiesMetaKey: map[string]any{
 				"extensions": map[string]any{MCPAppsExtensionID: appsExtension("text/html;profile=other")}}}, false},
-			{"missing meta key", map[string]any{"other": openSEOMeta[MCPClientCapabilitiesMetaKey]}, false},
+			{"missing meta key", map[string]any{"other": uiExtMeta[MCPClientCapabilitiesMetaKey]}, false},
 			{"missing extension key", map[string]any{MCPClientCapabilitiesMetaKey: map[string]any{"extensions": map[string]any{}}}, false},
 			{"garbage value", map[string]any{MCPClientCapabilitiesMetaKey: "yes"}, false},
 		} {

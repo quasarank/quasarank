@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quasarank/quasarank/internal/app/backlinks"
+	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/db"
@@ -38,7 +40,7 @@ func TestOpen_DefaultsToSQLiteInDataDir(t *testing.T) {
 	if bundle.Provider != config.DBProviderSQLite {
 		t.Fatalf("bundle.Provider = %q, want %q", bundle.Provider, config.DBProviderSQLite)
 	}
-	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.Ping == nil || bundle.Close == nil {
+	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.SpendLedger == nil || bundle.KeywordsRepo == nil || bundle.BacklinkSnapshots == nil || bundle.AIVisRepo == nil || bundle.Ping == nil || bundle.Close == nil {
 		t.Fatalf("bundle has nil field(s): %+v", bundle)
 	}
 	if err := bundle.Ping(ctx); err != nil {
@@ -110,7 +112,7 @@ func TestOpen_AutoSelectsPostgresFromDatabaseURL(t *testing.T) {
 	if bundle.Provider != config.DBProviderPostgres {
 		t.Fatalf("bundle.Provider = %q, want %q", bundle.Provider, config.DBProviderPostgres)
 	}
-	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.Ping == nil || bundle.Close == nil {
+	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.SpendLedger == nil || bundle.KeywordsRepo == nil || bundle.BacklinkSnapshots == nil || bundle.AIVisRepo == nil || bundle.Ping == nil || bundle.Close == nil {
 		t.Fatalf("bundle has nil field(s): %+v", bundle)
 	}
 	if err := bundle.Ping(ctx); err != nil {
@@ -318,5 +320,85 @@ func TestSanitizeDBError_QuotedLibpqPasswordsAndContextSentinels(t *testing.T) {
 		if !errors.Is(gotValCanceled, domain.ErrValidation) || !errors.Is(gotValCanceled, context.Canceled) {
 			t.Fatalf("expected both ErrValidation and context.Canceled preserved, got %v", gotValCanceled)
 		}
+	})
+}
+
+func TestOpen_WiresBacklinkSnapshots(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	assertRoundTrip := func(t *testing.T, bundle *db.Bundle) {
+		t.Helper()
+		if bundle.BacklinkSnapshots == nil {
+			t.Fatal("bundle.BacklinkSnapshots is nil")
+		}
+		dom := "wired.example.com"
+		proj, err := bundle.Projects.Create(ctx, projects.Project{
+			Name:            "Bundle Backlinks " + bundle.Provider,
+			Domain:          &dom,
+			DefaultCountry:  projects.DefaultCountry,
+			LocationCode:    projects.DefaultLocationCode,
+			DefaultLanguage: projects.DefaultLanguage,
+		})
+		if err != nil {
+			t.Fatalf("create project: %v", err)
+		}
+		t.Cleanup(func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cleanCancel()
+			_ = bundle.Projects.Delete(cleanCtx, proj.ID)
+		})
+
+		rank := 64
+		inserted, err := bundle.BacklinkSnapshots.Insert(ctx, backlinks.BacklinkSnapshot{
+			ProjectID: proj.ID,
+			Domain:    dom,
+			Rank:      &rank,
+		})
+		if err != nil {
+			t.Fatalf("BacklinkSnapshots.Insert: %v", err)
+		}
+		got, err := bundle.BacklinkSnapshots.List(ctx, backlinks.SnapshotListFilter{
+			ProjectID: proj.ID,
+			Domain:    dom,
+		})
+		if err != nil {
+			t.Fatalf("BacklinkSnapshots.List: %v", err)
+		}
+		if len(got) != 1 || got[0].ID != inserted.ID || got[0].Rank == nil || *got[0].Rank != rank {
+			t.Fatalf("BacklinkSnapshots.List = %+v, want single snapshot %s with rank %d", got, inserted.ID, rank)
+		}
+	}
+
+	t.Run("sqlite", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderSQLite
+		cfg.SQLitePath = testutil.NewTempSQLitePath(t)
+		cfg.DatabaseURL = ""
+
+		bundle, err := db.Open(ctx, cfg, 2)
+		if err != nil {
+			t.Fatalf("db.Open sqlite: %v", err)
+		}
+		t.Cleanup(bundle.Close)
+		assertRoundTrip(t, bundle)
+	})
+
+	t.Run("postgres", func(t *testing.T) {
+		dsn := testutil.LoadTestDatabaseURL(t)
+		postgres.AcquireTestDBLock(t, dsn)
+
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderPostgres
+		cfg.DatabaseURL = dsn
+
+		bundle, err := db.Open(ctx, cfg, 4)
+		if err != nil {
+			t.Fatalf("db.Open postgres: %v", err)
+		}
+		t.Cleanup(bundle.Close)
+		assertRoundTrip(t, bundle)
 	})
 }

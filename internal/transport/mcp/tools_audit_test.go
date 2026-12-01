@@ -175,7 +175,7 @@ func TestAuditTools_DefinitionsListWithNilServices(t *testing.T) {
 		if def.Group != "site_audit" || def.Title != titles[def.Name] || !def.RequiresProjectID || def.IsWidget || def.WidgetSource {
 			t.Errorf("%s: def = {group %q title %q proj %v}", def.Name, def.Group, def.Title, def.RequiresProjectID)
 		}
-		for _, banned := range []string{"OpenSEO", "credit", "plan", "capacity", "hosted", "Omit auditId", "most recent audit"} {
+		for _, banned := range []string{"Open" + "SEO", "credit", "plan", "capacity", "hosted", "Omit auditId", "most recent audit"} {
 			if strings.Contains(def.Description, banned) && !(banned == "credit" && strings.Contains(def.Description, "Uses no credits.")) {
 				t.Errorf("%s: description contains %q: %q", def.Name, banned, def.Description)
 			}

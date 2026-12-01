@@ -1,0 +1,44 @@
+{
+  "vendor": "openrouter",
+  "name": "complete-fallback-tokens-200",
+  "provenance": "OpenAI-compatible /chat/completions response without usage.cost and with nested completion_tokens_details.reasoning_tokens; synthetic, sanitized",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/chat/completions",
+    "headers": {
+      "Authorization": "Bearer golden-canary-openrouter-key-0000",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": ["model", "messages"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "gen-canary-fallback-002",
+      "model": "openai/gpt-5.6-luna",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "Token fallback answer.",
+            "reasoning_content": "Checked internal link graph."
+          },
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 200,
+        "completion_tokens": 100,
+        "total_tokens": 300,
+        "completion_tokens_details": {
+          "reasoning_tokens": 40
+        }
+      }
+    }
+  }
+}

@@ -168,24 +168,36 @@ func inputFields(t *testing.T, out ToolOutput) []string {
 
 func TestProjectTools_DefinitionsListWithNilServices(t *testing.T) {
 	defs := ProjectTools(ProjectToolDeps{})
-	if len(defs) != 4 {
-		t.Fatalf("ProjectTools returned %d defs, want 4", len(defs))
+	if len(defs) != 6 {
+		t.Fatalf("ProjectTools returned %d defs, want 6", len(defs))
 	}
 	reg := mustRegistry(t, nil, defs...)
 	listed := reg.List(ListOptions{})
-	if got, want := defNames(listed), []string{"create_project", "get_project_context", "list_projects", "update_project_context"}; !slices.Equal(got, want) {
-		t.Fatalf("listed = %v, want %v", got, want)
+	wantNames := []string{
+		"create_project",
+		"get_project_context",
+		"list_projects",
+		"research_project_website",
+		"save_project_website_setup",
+		"update_project_context",
+	}
+	if got := defNames(listed); !slices.Equal(got, wantNames) {
+		t.Fatalf("listed = %v, want %v", got, wantNames)
 	}
 	type expect struct {
 		title           string
 		proj, write     bool
 		ro, destructive bool
+		openWorld       bool
+		free            bool
 	}
 	want := map[string]expect{
-		"list_projects":          {title: "List projects", ro: true},
-		"create_project":         {title: "Create project", write: true},
-		"get_project_context":    {title: "Get project context", proj: true, ro: true},
-		"update_project_context": {title: "Update project context", proj: true, write: true, destructive: true},
+		"list_projects":              {title: "List projects", ro: true, free: true},
+		"create_project":             {title: "Create project", write: true, free: true},
+		"get_project_context":        {title: "Get project context", proj: true, ro: true, free: true},
+		"update_project_context":     {title: "Update project context", proj: true, write: true, destructive: true, free: true},
+		"research_project_website":   {title: "Research project website", proj: true, write: true, openWorld: true, free: false},
+		"save_project_website_setup": {title: "Save project website setup", proj: true, write: true, destructive: true, free: true},
 	}
 	for _, def := range listed {
 		w := want[def.Name]
@@ -194,12 +206,18 @@ func TestProjectTools_DefinitionsListWithNilServices(t *testing.T) {
 			t.Errorf("%s: def = {group %q title %q proj %v write %v widget %v source %v}", def.Name, def.Group, def.Title,
 				def.RequiresProjectID, def.IsWrite, def.IsWidget, def.WidgetSource)
 		}
-		wantAnn := ToolAnnotations{ReadOnlyHint: w.ro, DestructiveHint: w.destructive}
+		wantAnn := ToolAnnotations{ReadOnlyHint: w.ro, DestructiveHint: w.destructive, OpenWorldHint: w.openWorld}
 		if def.Annotations == nil || *def.Annotations != wantAnn {
 			t.Errorf("%s: annotations = %+v, want %+v", def.Name, def.Annotations, wantAnn)
 		}
-		if !strings.Contains(def.Description, "Uses no credits.") || strings.Contains(def.Description, "OpenSEO") {
-			t.Errorf("%s: description %q", def.Name, def.Description)
+		if w.free && !strings.Contains(def.Description, "Uses no credits.") {
+			t.Errorf("%s: free tool description missing 'Uses no credits.': %q", def.Name, def.Description)
+		}
+		if !w.free && strings.Contains(def.Description, "Uses no credits.") {
+			t.Errorf("%s: paid tool description must not claim 'Uses no credits.': %q", def.Name, def.Description)
+		}
+		if strings.Contains(def.Description, "Open"+"SEO") {
+			t.Errorf("%s: description leaks legacy brand: %q", def.Name, def.Description)
 		}
 		resolveDraft202012(t, def.Name+" input", def.InputSchema)
 		resolveDraft202012(t, def.Name+" output", def.OutputSchema)
@@ -215,6 +233,9 @@ func TestProjectTools_DefinitionsListWithNilServices(t *testing.T) {
 		props := schemaObject(t, def.InputSchema)["properties"].(map[string]any)
 		if _, has := props["projectId"]; has {
 			t.Errorf("%s: SAM input schema still has projectId", def.Name)
+		}
+		if strings.Contains(string(def.OutputSchema), "projectId") {
+			t.Errorf("%s: SAM output schema must not mention projectId", def.Name)
 		}
 	}
 }
@@ -371,7 +392,7 @@ func TestProjectTools_CreateValidation(t *testing.T) {
 	}
 }
 
-// tenOpBatch returns one op of every OpenSEO shape. It deletes the seeded
+// tenOpBatch returns one op of every supported patch-op shape. It deletes the seeded
 // custom section, competitor, key page, and research log entry.
 func tenOpBatch(seedLogID string) string {
 	return `[

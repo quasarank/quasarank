@@ -270,25 +270,28 @@ func runWidgetStoreRememberDisplayTest(t *testing.T, backend string) {
 		if out.Meta["projectId"] != pidA {
 			t.Errorf("Display Meta projectId = %v, want %s", out.Meta["projectId"], pidA)
 		}
-		widget, ok := out.Meta["openSeoWidget"]
+		widget, ok := out.Meta["quasarankWidget"]
 		if !ok {
-			t.Fatalf("Display Meta = %v, want openSeoWidget", out.Meta)
+			t.Fatalf("Display Meta = %v, want quasarankWidget", out.Meta)
+		}
+		if _, stale := out.Meta["open"+"SeoWidget"]; stale {
+			t.Fatalf("Display Meta must not contain retired widget key: %v", out.Meta)
 		}
 		var got map[string]any
 		if err := json.Unmarshal([]byte(reMarshal(t, widget)), &got); err != nil {
-			t.Fatalf("decode openSeoWidget: %v", err)
+			t.Fatalf("decode quasarankWidget: %v", err)
 		}
 		gotCtx, _ := got["context"].(map[string]any)
 		gotData, _ := got["data"].(map[string]any)
 		if gotCtx["tool"] != "get_serp_results" || gotData["resultId"] != ridA || got["text"] != "SERP for "+widgetCanary {
-			t.Errorf("openSeoWidget = %v", got)
+			t.Errorf("quasarankWidget = %v", got)
 		}
 		if raw := rawJSON(t, widget); !strings.Contains(raw, `"volume":9007199254740993`) {
-			t.Errorf("openSeoWidget lost integer precision: %s", raw)
+			t.Errorf("quasarankWidget lost integer precision: %s", raw)
 		}
 		args, _ := gotCtx["arguments"].(map[string]any)
 		if args["projectId"] != pidA || args["keyword"] != widgetCanary {
-			t.Errorf("openSeoWidget arguments = %v", gotCtx["arguments"])
+			t.Errorf("quasarankWidget arguments = %v", gotCtx["arguments"])
 		}
 	})
 

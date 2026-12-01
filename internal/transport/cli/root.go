@@ -19,10 +19,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/quasarank/quasarank/internal/app/aivis"
 	"github.com/quasarank/quasarank/internal/app/audit"
+	"github.com/quasarank/quasarank/internal/app/backlinks"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/domainintel"
 	"github.com/quasarank/quasarank/internal/app/jobs"
+	"github.com/quasarank/quasarank/internal/app/keywords"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/db"
@@ -35,12 +40,13 @@ const serviceName = "quasarank"
 
 // Deps supplies external dependencies for the lab CLI, enabling deterministic testing.
 type Deps struct {
-	Version         string
-	Commit          string
-	OpenBrowser     func(string) error
-	HTTPClient      *http.Client
-	ScraperNetGuard *netguard.Client
-	AuditNetGuard   *netguard.Client
+	Version          string
+	Commit           string
+	OpenBrowser      func(string) error
+	HTTPClient       *http.Client
+	ScraperNetGuard  *netguard.Client
+	AuditNetGuard    *netguard.Client
+	ExternalNetGuard *netguard.Client
 	// LighthouseLookPath overrides local Chrome/lighthouse discovery (tests only).
 	LighthouseLookPath func(string) (string, error)
 	In                 io.Reader
@@ -93,15 +99,41 @@ type globalFlags struct {
 	format      string
 }
 
+type cliExitError struct {
+	code int
+	err  error
+}
+
+func (e cliExitError) Error() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e cliExitError) Unwrap() error {
+	return e.err
+}
+
+func (e cliExitError) ExitCode() int {
+	return e.code
+}
+
 // ExitCode maps CLI and domain errors to canonical process exit codes:
 //
-//	0: nil error
-//	2: Cobra flag/argument errors or domain.ErrValidation
-//	3: domain.ErrNotFound, domain.ErrConflict, or domain.ErrBlockedTarget
+//	0: nil error or domain.ErrEstimateOnly
+//	2: Cobra flag/argument errors, domain.ErrValidation, domain.ErrUnknownLocation, or domain.ErrExternalNotConfigured
+//	3: domain.ErrNotFound, domain.ErrConflict, domain.ErrTagInUse, domain.ErrBlockedTarget, or upstream provider errors
+//	4: domain.ErrBudgetExceeded
+//	5: SERP_PROCESSING (coded exit error)
 //	1: all other errors
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
+	}
+	var coded interface{ ExitCode() int }
+	if errors.As(err, &coded) {
+		return coded.ExitCode()
 	}
 	if code := domain.CLIExitCode(err); code != 1 {
 		return code
@@ -188,6 +220,13 @@ func NewRootCmd(deps Deps) *cobra.Command {
 		newContextCmd(deps, gf),
 		newScrapeCmd(deps, gf),
 		newAuditCmd(deps, gf),
+		newAIVisCmd(deps, gf),
+		newBudgetCmd(deps, gf),
+		newExternalCmd(deps, gf),
+		newKeywordsCmd(deps, gf),
+		newSerpCmd(deps, gf),
+		newBacklinksCmd(deps, gf),
+		newDomainCmd(deps, gf),
 		newMCPCmd(deps, gf),
 	)
 
@@ -197,14 +236,25 @@ func NewRootCmd(deps Deps) *cobra.Command {
 }
 
 type dbServices struct {
-	cfg        config.Config
-	db         *db.Bundle
-	cache      *filecache.Store
-	projects   *projects.Service
-	jobsRepo   *jobs.Repository
-	jobsEngine *jobs.Engine
-	projCtx    *projctx.Service
-	audits     *audit.Service
+	cfg              config.Config
+	db               *db.Bundle
+	cache            *filecache.Store
+	projects         *projects.Service
+	jobsRepo         *jobs.Repository
+	jobsEngine       *jobs.Engine
+	projCtx          *projctx.Service
+	website          *projctx.WebsiteService
+	locations        *keywords.LocationCatalog
+	keywords         *keywords.Service
+	audits           *audit.Service
+	backlinks        *backlinks.Service
+	domainIntel      *domainintel.Service
+	external         externalRuntime
+	aivisConfig      *aivis.ConfigService
+	aivisResults     *aivis.ResultsService
+	aivisResearch    *aivis.PromptResearch
+	aivisExplorer    *aivis.PromptExplorer
+	aivisBrandLookup *aivis.BrandLookup
 }
 
 func (s *dbServices) Close() {
@@ -248,7 +298,7 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 	if logger == nil {
 		logger = newCLIWarnLogger(cmd.ErrOrStderr())
 	}
-	if cmd.Flags().Changed("format") {
+	if globalFormatChanged(cmd) {
 		if _, err := normalizeFormat(gf.format); err != nil {
 			return nil, err
 		}
@@ -284,7 +334,11 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		return nil, fmt.Errorf("register maintenance_prune handler: %w", err)
 	}
 
-	reg, err := newProviderRegistry(cfg, deps.AuditNetGuard)
+	extRT := newExternalRuntime(cfg, bundle, cache, deps)
+	reg, err := newProviderRegistry(cfg, deps.AuditNetGuard, provider.LocalImplementations{
+		AIVisibilityEvaluator: aivis.NewLocalEvaluator(),
+		SearchDataEnricher:    extRT.serpEnricher,
+	})
 	if err != nil {
 		bundle.Close()
 		return nil, fmt.Errorf("init provider registry: %w", err)
@@ -294,16 +348,17 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 	lookup := outboundLookupHostIPs(cfg, deps.AuditNetGuard)
 	auditRepo := bundle.Audits
 	rt := newAuditRuntime(auditRuntimeOptions{
-		repo:          auditRepo,
-		projects:      projectsSvc,
-		cache:         cache,
-		masterKey:     masterKey,
-		cfg:           cfg,
-		deps:          deps,
-		allowLoopback: allowLoopback,
-		loopbackOnly:  loopbackOnlyMode(cfg),
-		lookupHostIPs: lookup,
-		logger:        logger,
+		repo:                  auditRepo,
+		projects:              projectsSvc,
+		cache:                 cache,
+		masterKey:             masterKey,
+		cfg:                   cfg,
+		deps:                  deps,
+		allowLoopback:         allowLoopback,
+		loopbackOnly:          loopbackOnlyMode(cfg),
+		lookupHostIPs:         lookup,
+		paidLighthouseFetcher: extRT.dfs.FetchPaidLighthouse,
+		logger:                logger,
 	})
 	auditSvc := audit.NewService(audit.ServiceOptions{
 		Repo:       auditRepo,
@@ -327,16 +382,99 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		return nil, fmt.Errorf("register site_audit handler: %w", err)
 	}
 	ctxSvc := projctx.NewService(bundle.Context, projectsSvc)
-
-	return &dbServices{
+	aivisRT := newAIVisRuntime(aivisRuntimeOptions{
 		cfg:        cfg,
-		db:         bundle,
-		cache:      cache,
+		repo:       bundle.AIVisRepo,
 		projects:   projectsSvc,
+		projCtx:    ctxSvc,
+		external:   extRT,
 		jobsRepo:   jobsRepo,
 		jobsEngine: jobsEngine,
-		projCtx:    ctxSvc,
-		audits:     auditSvc,
+		registry:   reg,
+		events:     broker,
+	})
+	if err := jobsEngine.Register(aivisRT.job); err != nil {
+		bundle.Close()
+		return nil, fmt.Errorf("register ai_visibility_run handler: %w", err)
+	}
+
+	scraperNG, _ := buildOutboundNetGuard(cfg, deps.ScraperNetGuard,
+		netguard.WithTimeout(scrape.FetchTimeout),
+		netguard.WithMaxBodyBytes(scrape.MaxResponseBytes),
+	)
+	scraper := scrape.New(scraperNG, func() domain.PageRenderer {
+		return reg.PageRenderer()
+	})
+	websiteSvc := projctx.NewWebsiteService(projctx.WebsiteServiceOptions{
+		Projects:       projectsSvc,
+		Store:          bundle.Context,
+		Scraper:        scraper,
+		LLM:            extRT.llm,
+		DataForSEO:     extRT.dfs,
+		BudgetGuard:    extRT.budgetGuard,
+		TrackingSeeder: aivis.NewWebsiteTrackingSeederAdapter(aivisRT.config, logger),
+		Logger:         logger,
+	})
+	locationCatalog := keywords.NewLocationCatalog(extRT.dfs, cache)
+	keywordsSvc := keywords.NewService(keywords.ServiceOptions{
+		Repo:        bundle.KeywordsRepo,
+		Projects:    projectsSvc,
+		Cache:       cache,
+		DataForSEO:  extRT.dfs,
+		BudgetGuard: extRT.budgetGuard,
+		Locations:   locationCatalog,
+		RegistryProvider: func() *provider.Registry {
+			return reg
+		},
+		WebsiteResearcher: websiteSvc,
+		TrackerTopics:     aivisRT.config,
+		Logger:            logger,
+	})
+	aivisStateless := newAIVisStatelessRuntime(aivisStatelessRuntimeOptions{
+		repo:              bundle.AIVisRepo,
+		runtime:           aivisRT,
+		websiteResearcher: aivis.NewWebsiteResearcherAdapter(websiteSvc),
+		cache:             cache,
+		registry:          reg,
+	})
+	backlinksSvc := backlinks.NewService(backlinks.ServiceOptions{
+		DFS:         extRT.dfs,
+		BudgetGuard: extRT.budgetGuard,
+		Cache:       cache,
+		Snapshots:   bundle.BacklinkSnapshots,
+		Projects:    projectsSvc,
+		Logger:      logger,
+	})
+	domainIntelSvc := domainintel.NewService(domainintel.ServiceOptions{
+		DFS:         extRT.dfs,
+		BudgetGuard: extRT.budgetGuard,
+		Cache:       cache,
+		Projects:    projectsSvc,
+		Keywords:    keywordsSvc,
+		Locations:   locationCatalog,
+		Logger:      logger,
+	})
+
+	return &dbServices{
+		cfg:              cfg,
+		db:               bundle,
+		cache:            cache,
+		projects:         projectsSvc,
+		jobsRepo:         jobsRepo,
+		jobsEngine:       jobsEngine,
+		projCtx:          ctxSvc,
+		website:          websiteSvc,
+		locations:        locationCatalog,
+		keywords:         keywordsSvc,
+		audits:           auditSvc,
+		backlinks:        backlinksSvc,
+		domainIntel:      domainIntelSvc,
+		external:         extRT,
+		aivisConfig:      aivisRT.config,
+		aivisResults:     aivisRT.results,
+		aivisResearch:    aivisStateless.research,
+		aivisExplorer:    aivisStateless.explorer,
+		aivisBrandLookup: aivisStateless.brandLookup,
 	}, nil
 }
 
@@ -350,9 +488,10 @@ type auditRuntimeOptions struct {
 	allowLoopback bool
 	// loopbackOnly and lookupHostIPs carry the loopback_only egress mode into the
 	// Lighthouse runner; lookupHostIPs is nil when the default resolver applies.
-	loopbackOnly  bool
-	lookupHostIPs func(context.Context, string) ([]netip.Addr, error)
-	logger        *slog.Logger
+	loopbackOnly          bool
+	lookupHostIPs         func(context.Context, string) ([]netip.Addr, error)
+	paidLighthouseFetcher func(ctx context.Context, projectID uuid.UUID, targetURL, strategy string) ([]byte, error)
+	logger                *slog.Logger
 }
 
 // auditRuntime holds the 10/20 site-audit collaborators shared by `quasarank web` and the
@@ -380,17 +519,17 @@ func newAuditRuntime(o auditRuntimeOptions) auditRuntime {
 		// with LoopbackOnly, loopback_only) instead of inheriting the shared 30s / 10 MiB
 		// crawler budget. Empty endpoint overrides select the public defaults.
 		lighthouse: audit.NewLighthouseRunner(audit.LighthouseRunnerOptions{
-			Repo:              o.repo,
-			Cache:             o.cache,
-			Config:            o.cfg,
-			AllowLoopback:     o.allowLoopback,
-			LookupHostIPs:     o.lookupHostIPs,
-			LookPath:          o.deps.LighthouseLookPath,
-			PageSpeedEndpoint: o.cfg.External.PageSpeed.Endpoint,
-			DataForSEOBaseURL: o.cfg.External.DataForSEO.BaseURL,
-			TregBaseURL:       o.cfg.External.Treg.BaseURL,
-			LoopbackOnly:      o.loopbackOnly,
-			Logger:            o.logger,
+			Repo:                  o.repo,
+			Cache:                 o.cache,
+			Config:                o.cfg,
+			AllowLoopback:         o.allowLoopback,
+			LookupHostIPs:         o.lookupHostIPs,
+			LookPath:              o.deps.LighthouseLookPath,
+			PageSpeedEndpoint:     o.cfg.External.PageSpeed.Endpoint,
+			DataForSEOBaseURL:     o.cfg.External.DataForSEO.BaseURL,
+			PaidLighthouseFetcher: o.paidLighthouseFetcher,
+			LoopbackOnly:          o.loopbackOnly,
+			Logger:                o.logger,
 		}),
 	}
 }
@@ -547,7 +686,9 @@ func newConfigCmd(deps Deps, gf *globalFlags) *cobra.Command {
 				return err
 			}
 
-			reg, err := newProviderRegistry(cfg, nil)
+			reg, err := newProviderRegistry(cfg, nil, provider.LocalImplementations{
+				AIVisibilityEvaluator: aivis.NewLocalEvaluator(),
+			})
 			if err != nil {
 				return err
 			}
@@ -803,11 +944,23 @@ func buildFlagOverrides(cmd *cobra.Command, gf *globalFlags) config.FlagOverride
 		v := gf.databaseURL
 		overrides.DatabaseURL = &v
 	}
-	if cmd.Flags().Changed("format") {
+	if globalFormatChanged(cmd) {
 		v := strings.ToLower(strings.TrimSpace(gf.format))
 		overrides.Format = &v
 	}
 	return overrides
+}
+
+// globalFormatChanged reports whether the root persistent --format flag was explicitly set,
+// ignoring subcommands that shadow --format with a domain-specific flag (such as `aivis export`).
+func globalFormatChanged(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	if cmd.LocalNonPersistentFlags().Lookup("format") != nil {
+		return false
+	}
+	return cmd.Flags().Changed("format")
 }
 
 func normalizeFormat(raw string) (string, error) {

@@ -148,7 +148,6 @@ type CapabilitySlotConfig struct {
 // ExternalConfig holds optional external provider credentials and endpoints configured via .env or env.
 type ExternalConfig struct {
 	DataForSEO  DataForSEOConfig
-	Treg        TregConfig
 	OpenRouter  OpenRouterConfig
 	Context     ContextAPIConfig
 	GoogleOAuth GoogleOAuthConfig
@@ -167,13 +166,6 @@ type DataForSEOConfig struct {
 	Login    string `json:"-"`
 	Password string `json:"-"`
 	// BaseURL overrides the API root; empty selects the public default.
-	BaseURL string
-}
-
-// TregConfig holds treg.to API credentials.
-type TregConfig struct {
-	Token string `json:"-"`
-	// BaseURL overrides the relay root; empty selects the public default.
 	BaseURL string
 }
 
@@ -546,12 +538,6 @@ func applyTieredEnv(cfg *Config, dotEnv map[string]string, flags FlagOverrides) 
 		}
 		cfg.External.DataForSEO.BaseURL = strings.TrimSpace(v)
 	}
-	if v := resolveTiered(dotEnv, "QUASARANK_TREG_BASE_URL"); v != "" {
-		if strings.TrimSpace(v) == "" {
-			return fmt.Errorf("%w: QUASARANK_TREG_BASE_URL must not be blank", domain.ErrValidation)
-		}
-		cfg.External.Treg.BaseURL = strings.TrimSpace(v)
-	}
 	if v := resolveTiered(dotEnv, "QUASARANK_API_BASE_URL"); v != "" {
 		cfg.APISwap.BaseURL = v
 	}
@@ -574,9 +560,6 @@ func applyTieredEnv(cfg *Config, dotEnv map[string]string, flags FlagOverrides) 
 	}
 	if v := resolveTiered(dotEnv, "QUASARANK_DATAFORSEO_PASSWORD"); v != "" {
 		cfg.External.DataForSEO.Password = v
-	}
-	if v := resolveTiered(dotEnv, "QUASARANK_TREG_TOKEN"); v != "" {
-		cfg.External.Treg.Token = v
 	}
 	if v := resolveTiered(dotEnv, "QUASARANK_OPENROUTER_API_KEY"); v != "" {
 		cfg.External.OpenRouter.APIKey = v
@@ -757,7 +740,7 @@ func (c *Config) Validate() error {
 	}{
 		{"external.pagespeed.endpoint", &c.External.PageSpeed.Endpoint},
 		{"external.dataforseo.base_url", &c.External.DataForSEO.BaseURL},
-		{"external.treg.base_url", &c.External.Treg.BaseURL},
+		{"external.openrouter.base_url", &c.External.OpenRouter.BaseURL},
 	}
 	for _, e := range endpoints {
 		normalized, err := normalizeEndpointOverride(e.field, *e.dst)
@@ -765,6 +748,9 @@ func (c *Config) Validate() error {
 			return err
 		}
 		*e.dst = normalized
+	}
+	if err := ValidateDataForSEOLogin(c.External.DataForSEO.Login); err != nil {
+		return err
 	}
 	if strings.TrimSpace(c.Server.Host) == "" {
 		return errors.New("server.host must not be empty")

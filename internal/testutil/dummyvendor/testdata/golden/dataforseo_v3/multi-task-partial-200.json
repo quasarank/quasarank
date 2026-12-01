@@ -1,0 +1,48 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "multi-task-partial-200",
+  "provenance": "DataForSEO v3 SERP task_post partial batch acceptance (1 accepted 20100 + 1 rejected charged); synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v3/serp/google/organic/task_post",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": ["0.keyword", "1.keyword"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.0018,
+      "tasks_count": 2,
+      "tasks_error": 1,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000010",
+          "status_code": 20100,
+          "status_message": "Task Created.",
+          "cost": 0.0012,
+          "path": ["v3", "serp", "google", "organic", "task_post"],
+          "result_count": 0,
+          "data": {"keyword": "b2b saas analytics"},
+          "result": null
+        },
+        {
+          "id": "01010101-0000-0000-0000-000000000011",
+          "status_code": 40501,
+          "status_message": "Invalid Field: 'location_name'.",
+          "cost": 0.0006,
+          "path": ["v3", "serp", "google", "organic", "task_post"],
+          "result_count": 0,
+          "data": {"keyword": "enterprise observability", "location_name": "UnknownCity"},
+          "result": null
+        }
+      ]
+    }
+  }
+}

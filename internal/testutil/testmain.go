@@ -19,7 +19,7 @@ var ErrEgressBlocked = errors.New("testutil: outbound non-loopback HTTP egress b
 // LAB_/QUASARANK_ setting plus every paid vendor credential family.
 var scrubbedEnvPrefixes = []string{
 	"LAB_", "QUASARANK_",
-	"DATAFORSEO_", "TREG_", "OPENROUTER_", "DEEPSEEK_", "OPENAI_", "ANTHROPIC_",
+	"DATAFORSEO_", "OPENROUTER_", "DEEPSEEK_", "OPENAI_", "ANTHROPIC_",
 	"CONTEXT_", "GOOGLE_", "PAGESPEED_", "INDEXNOW_",
 }
 

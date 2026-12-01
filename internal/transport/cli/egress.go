@@ -37,7 +37,7 @@ func outboundLookupHostIPs(cfg config.Config, injected *netguard.Client) func(co
 }
 
 // newProviderRegistry builds the provider registry with the outbound guard selected by egress mode.
-func newProviderRegistry(cfg config.Config, injected *netguard.Client) (*provider.Registry, error) {
+func newProviderRegistry(cfg config.Config, injected *netguard.Client, locals provider.LocalImplementations) (*provider.Registry, error) {
 	ng, _ := buildOutboundNetGuard(cfg, injected, netguard.WithTimeout(time.Duration(cfg.APISwap.TimeoutMS)*time.Millisecond))
-	return provider.NewRegistry(cfg.APISwap, provider.LocalImplementations{}, provider.WithNetGuardClient(ng))
+	return provider.NewRegistry(cfg.APISwap, locals, provider.WithNetGuardClient(ng))
 }

@@ -1,0 +1,85 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "labs-relevant-pages-200",
+  "provenance": "DataForSEO v3 dataforseo_labs/google/relevant_pages/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/relevant_pages/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": ["0.target", "0.location_code", "0.language_code"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.01224,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000202",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.01224,
+          "path": ["v3", "dataforseo_labs", "google", "relevant_pages", "live"],
+          "result_count": 1,
+          "data": {
+            "target": "example.com",
+            "location_code": 2840,
+            "language_code": "en",
+            "limit": 50
+          },
+          "result": [
+            {
+              "se_type": "google",
+              "target": "example.com",
+              "location_code": 2840,
+              "language_code": "en",
+              "total_count": 2,
+              "items_count": 2,
+              "items": [
+                {
+                  "se_type": "google",
+                  "page_address": "https://example.com/pricing",
+                  "metrics": {
+                    "organic": {
+                      "pos_1": 4,
+                      "pos_2_3": 9,
+                      "pos_4_10": 18,
+                      "pos_11_20": 12,
+                      "etv": 2450.75,
+                      "count": 43,
+                      "estimated_paid_traffic_cost": 31860.0
+                    }
+                  }
+                },
+                {
+                  "se_type": "google",
+                  "page_address": "https://example.com/blog/b2b-seo",
+                  "metrics": {
+                    "organic": {
+                      "pos_1": 2,
+                      "pos_2_3": 5,
+                      "pos_4_10": 14,
+                      "pos_11_20": 9,
+                      "etv": 1180.25,
+                      "count": 30,
+                      "estimated_paid_traffic_cost": 10622.25
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

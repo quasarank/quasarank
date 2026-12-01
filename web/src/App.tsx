@@ -2,8 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { RouterProvider, createBrowserRouter, createMemoryRouter } from 'react-router';
 import { AppShell } from './components/AppShell';
+import { AiVisibilityPage } from './features/ai-visibility/AiVisibilityPage';
 import { AuditDetailPage } from './features/audit/AuditDetailPage';
 import { AuditListPage, AuditRouteRedirect } from './features/audit/AuditListPage';
+import { BacklinksPage } from './features/backlinks/BacklinksPage';
+import { DomainPage } from './features/domain/DomainPage';
+import { KeywordsPage } from './features/keywords/KeywordsPage';
 import { JobsSchedulesPage } from './pages/JobsSchedulesPage';
 import { OnboardingWizardPage } from './pages/OnboardingWizardPage';
 import { ProjectContextPage } from './pages/ProjectContextPage';
@@ -24,10 +28,18 @@ const routes = [
       { path: 'onboarding', element: <OnboardingWizardPage /> },
       { path: 'projects', element: <ProjectsPage /> },
       { path: 'projects/:projectId/context', element: <ProjectContextPage /> },
+      { path: 'projects/:projectId/keywords', element: <KeywordsPage /> },
+      { path: 'projects/:projectId/domain', element: <DomainPage /> },
       { path: 'projects/:projectId/audit', element: <AuditRouteRedirect /> },
       { path: 'projects/:projectId/audits', element: <AuditListPage /> },
       { path: 'projects/:projectId/audits/:auditId', element: <AuditDetailPage /> },
       { path: 'projects/:projectId/audits/:auditId/pages/:pageId', element: <AuditDetailPage /> },
+      { path: 'projects/:projectId/backlinks', element: <BacklinksPage /> },
+      { path: 'projects/:projectId/ai-visibility', element: <AiVisibilityPage /> },
+      {
+        path: 'projects/:projectId/ai-visibility/prompts/:promptId',
+        element: <AiVisibilityPage />,
+      },
       { path: 'jobs', element: <JobsSchedulesPage /> },
       { path: 'status', element: <StatusShell /> },
       { path: '*', element: <WorkspaceRedirect /> },

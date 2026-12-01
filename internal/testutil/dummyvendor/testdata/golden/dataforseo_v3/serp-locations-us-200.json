@@ -1,0 +1,50 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "serp-locations-us-200",
+  "provenance": "DataForSEO v3 serp/google/locations/us free catalog reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v3/serp/google/locations/us",
+    "headers": {
+      "Authorization": "Basic *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000030",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0,
+          "path": ["v3", "serp", "google", "locations", "us"],
+          "result_count": 2,
+          "result": [
+            {
+              "location_code": 2840,
+              "location_name": "United States",
+              "location_code_parent": null,
+              "country_iso_code": "US",
+              "location_type": "Country"
+            },
+            {
+              "location_code": 1014221,
+              "location_name": "San Francisco,California,United States",
+              "location_code_parent": 21137,
+              "country_iso_code": "US",
+              "location_type": "City"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

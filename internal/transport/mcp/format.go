@@ -14,13 +14,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
+	"github.com/quasarank/quasarank/internal/app/aivis"
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
-// MCPTextCharBudget caps ToolOutput.Text in runes (OpenSEO MCP_TEXT_CHAR_BUDGET).
+// MCPTextCharBudget caps ToolOutput.Text in runes.
 const MCPTextCharBudget = 40_000
 
-// PreviewCharLimit caps long text fields in list responses (OpenSEO truncatePreview).
+// PreviewCharLimit caps long text fields in list responses.
 const PreviewCharLimit = 300
 
 // TextTruncationSuffix ends every Text truncated by TruncateText.
@@ -31,11 +34,15 @@ const (
 	ellipsis         = "…"
 	tableOverflowFmt = "…%d more rows are in structuredContent; this table preview is truncated."
 
-	notFoundGuidance    = " Call list_projects or list_site_audits to find valid IDs."
-	targetBlockedMsg    = "The target URL is not allowed: it is not a public http(s) address."
-	upstreamMsg         = "The upstream request failed. The data provider is temporarily unavailable; this is not a problem with the request."
-	internalErrorMsgFmt = "Internal error while running %s."
-	inputReasonFallback = "invalid value"
+	notFoundGuidance       = " Call list_projects or list_site_audits to find valid IDs."
+	targetBlockedMsg       = "The target URL is not allowed: it is not a public http(s) address."
+	upstreamMsg            = "The upstream request failed. The data provider is temporarily unavailable; this is not a problem with the request."
+	externalAuthMsg        = "External data provider authentication failed. Verify your configured credentials and retry."
+	externalBalanceMsg     = "External data provider balance is depleted. Top up your upstream provider account and retry."
+	externalRateLimitedMsg = "External data provider rate limit reached. Wait briefly and retry the request."
+	externalUnsupportedMsg = "This endpoint is not supported by the configured external provider route."
+	internalErrorMsgFmt    = "Internal error while running %s."
+	inputReasonFallback    = "invalid value"
 )
 
 // TruncateText keeps s when it is at most MCPTextCharBudget runes; otherwise it
@@ -70,9 +77,9 @@ func runePrefixLen(s string, n int) int {
 	return len(s)
 }
 
-// FormatCell renders one text-table cell (port of OpenSEO formatMcpCell): nil
-// or empty becomes "—", integers print exactly, other numbers get 2 decimals,
-// booleans print yes/no, and text collapses whitespace with "|" as "¦".
+// FormatCell renders one text-table cell: nil or empty becomes "—", integers
+// print exactly, other numbers get 2 decimals, booleans print yes/no, and
+// text collapses whitespace with "|" as "¦".
 func FormatCell(v any) string {
 	rv := reflect.ValueOf(v)
 	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
@@ -130,7 +137,7 @@ func formatFloat(f float64) string {
 }
 
 // TruncateCell formats s as a cell and caps it at n runes, ending a cut cell
-// with "…" (port of OpenSEO truncatedCell).
+// with "…".
 func TruncateCell(s string, n int) string {
 	cell := FormatCell(s)
 	if n < 1 || utf8.RuneCountInString(cell) <= n {
@@ -139,10 +146,10 @@ func TruncateCell(s string, n int) string {
 	return cell[:runePrefixLen(cell, n-1)] + ellipsis
 }
 
-// FormatTable renders pre-formatted rows joined with " | " under a header line
-// (port of OpenSEO formatMcpTable). Rows stop once the next one would exceed
-// MCPTextCharBudget, except that the first row always renders, and an overflow
-// line then names how many rows remain in structuredContent.
+// FormatTable renders pre-formatted rows joined with " | " under a header line.
+// Rows stop once the next one would exceed MCPTextCharBudget, except that the
+// first row always renders, and an overflow line then names how many rows
+// remain in structuredContent.
 func FormatTable(headers []string, rows [][]string) string {
 	header := strings.Join(headers, " | ")
 	lines := []string{header}
@@ -242,9 +249,24 @@ func MapToolError(tool string, err error, logger *slog.Logger) ToolOutput {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var aivisErr *aivis.AiVisibilityError
 	var inputErr *InputError
 	switch {
-	case errors.As(err, &inputErr):
+	case errors.As(err, &aivisErr) && aivisErr != nil:
+		code := strings.TrimSpace(aivisErr.Code)
+		if code == "" {
+			code = "internal_error"
+		}
+		msg := strings.TrimSpace(domain.UserMessage(aivisErr))
+		if msg == "" {
+			msg = code
+		}
+		extra := map[string]any{"status": "error"}
+		if aivisErr.RunID != nil && *aivisErr.RunID != uuid.Nil {
+			extra["runId"] = aivisErr.RunID.String()
+		}
+		return ErrorOutput(code, msg, extra)
+	case errors.As(err, &inputErr) && inputErr != nil:
 		fields := append([]string(nil), inputErr.Fields...)
 		logger.Warn("mcp tool input rejected", "tool", tool, "fields", fields)
 		parts := make([]string, len(fields))
@@ -262,12 +284,32 @@ func MapToolError(tool string, err error, logger *slog.Logger) ToolOutput {
 		return ErrorOutput("not_found", asSentence(domain.UserMessage(err))+notFoundGuidance, nil)
 	case errors.Is(err, domain.ErrValidation):
 		return ErrorOutput("validation_error", domain.UserMessage(err), nil)
+	case errors.Is(err, domain.ErrUnknownLocation):
+		return ErrorOutput("unknown_location", domain.UserMessage(err), nil)
 	case errors.Is(err, domain.ErrBlockedTarget):
 		return ErrorOutput("target_blocked", targetBlockedMsg, nil)
 	case errors.Is(err, domain.ErrConflict):
 		return ErrorOutput("conflict", domain.UserMessage(err), nil)
-	case errors.Is(err, domain.ErrRemoteUnavailable):
+	case errors.Is(err, domain.ErrTagInUse):
+		return ErrorOutput("tag_in_use", domain.UserMessage(err), nil)
+	case errors.Is(err, domain.ErrBudgetExceeded):
+		return ErrorOutput("budget_exceeded", domain.UserMessage(err), nil)
+	case errors.Is(err, domain.ErrEstimateOnly):
+		return ErrorOutput("estimate_only", domain.UserMessage(err), nil)
+	case errors.Is(err, domain.ErrExternalNotConfigured):
+		return ErrorOutput("external_not_configured", domain.UserMessage(err), nil)
+	case errors.Is(err, domain.ErrInvalidModelName):
+		return ErrorOutput("invalid_model_name", domain.UserMessage(err), nil)
+	case errors.Is(err, domain.ErrExternalAuth):
+		return ErrorOutput("external_auth_failed", externalAuthMsg, nil)
+	case errors.Is(err, domain.ErrExternalBalance):
+		return ErrorOutput("external_balance_depleted", externalBalanceMsg, nil)
+	case errors.Is(err, domain.ErrExternalRateLimited):
+		return ErrorOutput("rate_limited", externalRateLimitedMsg, nil)
+	case errors.Is(err, domain.ErrRemoteUnavailable), errors.Is(err, domain.ErrExternalUnavailable):
 		return ErrorOutput("upstream_unavailable", upstreamMsg, nil)
+	case errors.Is(err, domain.ErrExternalUnsupportedEndpoint):
+		return ErrorOutput("endpoint_unsupported", externalUnsupportedMsg, nil)
 	default:
 		logger.Error("mcp tool failed", "tool", tool, "err", err)
 		return ErrorOutput("internal_error", fmt.Sprintf(internalErrorMsgFmt, tool), nil)

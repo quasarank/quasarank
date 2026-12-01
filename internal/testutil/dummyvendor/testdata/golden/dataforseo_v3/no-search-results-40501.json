@@ -1,0 +1,38 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "no-search-results-40501",
+  "provenance": "DataForSEO v3 SERP live 40501 No Search Results billed response; synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v3/serp/google/organic/live/advanced",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": ["0.keyword"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.002,
+      "tasks_count": 1,
+      "tasks_error": 1,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000003",
+          "status_code": 40501,
+          "status_message": "No Search Results.",
+          "cost": 0.002,
+          "path": ["v3", "serp", "google", "organic", "live", "advanced"],
+          "result_count": 0,
+          "data": {"keyword": "zzznonexistentquery999"},
+          "result": null
+        }
+      ]
+    }
+  }
+}

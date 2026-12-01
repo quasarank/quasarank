@@ -2,16 +2,19 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	projctx "github.com/quasarank/quasarank/internal/app/context"
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
-func newProjectCmd(_ Deps, gf *globalFlags) *cobra.Command {
+func newProjectCmd(deps Deps, gf *globalFlags) *cobra.Command {
 	projectCmd := &cobra.Command{
 		Use:   "project",
 		Short: "Manage local workspace projects",
@@ -22,6 +25,7 @@ func newProjectCmd(_ Deps, gf *globalFlags) *cobra.Command {
 		newProjectCreateCmd(gf),
 		newProjectUpdateCmd(gf),
 		newProjectDeleteCmd(gf),
+		newProjectResearchWebsiteCmd(deps, gf),
 	)
 	return projectCmd
 }
@@ -332,4 +336,143 @@ func newProjectDeleteCmd(gf *globalFlags) *cobra.Command {
 	flags.BoolVar(&force, "force", false, "Force permanent deletion even if this is the last active project")
 
 	return cmd
+}
+
+func newProjectResearchWebsiteCmd(deps Deps, gf *globalFlags) *cobra.Command {
+	var (
+		projectFlag string
+		saveFlag    bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "research-website <website>",
+		Short: "Draft brand identity, overview, verified competitors, topics, and keywords from a website",
+		Args:  validationArgs(cobra.ExactArgs(1)),
+	}
+	costFlags := AddCostControlFlags(cmd)
+
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		projectID, err := parseUUIDArg(projectFlag, "project")
+		if err != nil {
+			return err
+		}
+		website := strings.TrimSpace(args[0])
+		if website == "" {
+			return fmt.Errorf("%w: website must not be empty", domain.ErrValidation)
+		}
+
+		ctx := commandContext(cmd)
+		callCtx, err := costFlags.Apply(ctx, cmd)
+		if err != nil {
+			return err
+		}
+
+		svcs, err := openDBServicesWithDeps(ctx, cmd, gf, deps, nil)
+		if err != nil {
+			return err
+		}
+		defer svcs.Close()
+
+		res, err := svcs.website.Research(callCtx, projectID, website, projctx.ResearchWebsiteOptions{
+			EstimateOnly: costFlags.EstimateOnly,
+			MaxCostUSD:   optionalMaxCostUSD(cmd, costFlags),
+		})
+		if err != nil {
+			return handlePaidCLIError(cmd, svcs.cfg, err)
+		}
+
+		if res.Competitors == nil {
+			res.Competitors = []projctx.VerifiedCompetitorDraft{}
+		}
+		if res.SuggestedTopics == nil {
+			res.SuggestedTopics = []projctx.SuggestedTopicDraft{}
+		}
+		for i := range res.SuggestedTopics {
+			if res.SuggestedTopics[i].Prompts == nil {
+				res.SuggestedTopics[i].Prompts = []string{}
+			}
+		}
+		if res.SuggestedKeywords == nil {
+			res.SuggestedKeywords = []string{}
+		}
+
+		if saveFlag {
+			if _, err := svcs.website.Save(ctx, projctx.SaveWebsiteSetupInput{
+				ProjectID:         projectID,
+				Name:              res.Name,
+				Domain:            res.Domain,
+				Overview:          res.Overview,
+				Competitors:       res.Competitors,
+				SuggestedTopics:   res.SuggestedTopics,
+				SuggestedKeywords: res.SuggestedKeywords,
+			}, projctx.AuthorCLI, projctx.SaveWebsiteSetupOptions{
+				RunSeededTracking: false,
+			}); err != nil {
+				return sanitizeExternalCLIError(svcs.cfg, err)
+			}
+		}
+
+		out := cmd.OutOrStdout()
+		if svcs.cfg.Format == config.FormatJSON {
+			return writeIndentedJSON(out, res)
+		}
+		return writeWebsiteResearchText(out, res, saveFlag)
+	}
+
+	flags := cmd.Flags()
+	flags.StringVar(&projectFlag, "project", "", "Project UUID (required)")
+	flags.BoolVar(&saveFlag, "save", false, "Persist drafted brand, overview, verified competitors, topics, and keywords to the project")
+	_ = cmd.MarkFlagRequired("project")
+
+	return cmd
+}
+
+func writeWebsiteResearchText(w io.Writer, res projctx.WebsiteResearchResult, saved bool) error {
+	tw := newTabWriter(w)
+	compSummary := "none"
+	if len(res.Competitors) > 0 {
+		parts := make([]string, 0, len(res.Competitors))
+		for _, c := range res.Competitors {
+			entry := c.Domain
+			if c.Name != "" && !strings.EqualFold(c.Name, c.Domain) {
+				entry = fmt.Sprintf("%s (%s)", c.Name, c.Domain)
+			}
+			parts = append(parts, entry)
+		}
+		compSummary = strings.Join(parts, ", ")
+	} else if res.PreserveCompetitors {
+		compSummary = "(preserved existing competitors)"
+	}
+
+	topicSummary := "none"
+	if len(res.SuggestedTopics) > 0 {
+		parts := make([]string, 0, len(res.SuggestedTopics))
+		for _, t := range res.SuggestedTopics {
+			parts = append(parts, fmt.Sprintf("%s (%d prompts)", t.Name, len(t.Prompts)))
+		}
+		topicSummary = strings.Join(parts, ", ")
+	}
+
+	kwSummary := "none"
+	if len(res.SuggestedKeywords) > 0 {
+		kwSummary = strings.Join(res.SuggestedKeywords, ", ")
+	}
+
+	rows := [][2]string{
+		{"NAME", displayOrDash(formatSingleLine(res.Name))},
+		{"DOMAIN", displayOrDash(res.Domain)},
+		{"OVERVIEW", displayOrDash(formatSingleLine(res.Overview))},
+		{"VERIFIED_COMPETITORS", compSummary},
+		{"TOPICS", topicSummary},
+		{"KEYWORDS", kwSummary},
+	}
+	if saved {
+		rows = append(rows, [2]string{"SAVED", "true"})
+	}
+	for _, row := range rows {
+		if _, err := fmt.Fprintf(tw, "%s\t%s\n", row[0], row[1]); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
 }

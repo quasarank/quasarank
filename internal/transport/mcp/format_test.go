@@ -12,6 +12,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/quasarank/quasarank/internal/app/aivis"
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
@@ -306,6 +307,122 @@ func TestMapToolError_CodesAndSecretFreeLogging(t *testing.T) {
 	})
 }
 
+func TestMapToolError_ExternalAndBudgetSentinels(t *testing.T) {
+	cases := []struct {
+		name         string
+		err          error
+		wantCode     string
+		wantContains string
+		forbidLeaks  []string
+	}{
+		{
+			name:         "budget_exceeded",
+			err:          fmt.Errorf("%w: daily limit $10.00 reached", domain.ErrBudgetExceeded),
+			wantCode:     "budget_exceeded",
+			wantContains: "daily limit $10.00 reached",
+			forbidLeaks:  []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:         "estimate_only",
+			err:          fmt.Errorf("%w: dry-run estimated cost $0.05", domain.ErrEstimateOnly),
+			wantCode:     "estimate_only",
+			wantContains: "dry-run estimated cost $0.05",
+			forbidLeaks:  []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:         "external_not_configured",
+			err:          fmt.Errorf("%w: set QUASARANK_DATAFORSEO_LOGIN and QUASARANK_DATAFORSEO_PASSWORD", domain.ErrExternalNotConfigured),
+			wantCode:     "external_not_configured",
+			wantContains: "QUASARANK_DATAFORSEO_LOGIN",
+			forbidLeaks:  []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:        "external_auth_failed",
+			err:         fmt.Errorf("%w: Basic dXNlcjpwYXNz SECRET_VALUE_CANARY", domain.ErrExternalAuth),
+			wantCode:    "external_auth_failed",
+			forbidLeaks: []string{"domain:", "dXNlcjpwYXNz", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:        "external_balance_depleted",
+			err:         fmt.Errorf("%w: account balance zero token=SECRET_VALUE_CANARY", domain.ErrExternalBalance),
+			wantCode:    "external_balance_depleted",
+			forbidLeaks: []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:        "rate_limited",
+			err:         fmt.Errorf("%w: 429 from 10.9.8.7 SECRET_VALUE_CANARY", domain.ErrExternalRateLimited),
+			wantCode:    "rate_limited",
+			forbidLeaks: []string{"domain:", "10.9.8.7", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:        "upstream_unavailable",
+			err:         fmt.Errorf("%w: dial tcp 10.9.8.7:443 SECRET_VALUE_CANARY", domain.ErrExternalUnavailable),
+			wantCode:    "upstream_unavailable",
+			forbidLeaks: []string{"domain:", "10.9.8.7", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:        "endpoint_unsupported",
+			err:         fmt.Errorf("%w: token=SECRET_VALUE_CANARY", domain.ErrExternalUnsupportedEndpoint),
+			wantCode:    "endpoint_unsupported",
+			forbidLeaks: []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:         "invalid_model_name",
+			err:          fmt.Errorf("%w: unknown model foo-bar", domain.ErrInvalidModelName),
+			wantCode:     "invalid_model_name",
+			wantContains: "unknown model foo-bar",
+			forbidLeaks:  []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:         "unknown_location",
+			err:          fmt.Errorf("%w: unknown local research location %q", domain.ErrUnknownLocation, "Austin, TX"),
+			wantCode:     "unknown_location",
+			wantContains: "Austin, TX",
+			forbidLeaks:  []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+		{
+			name:         "tag_in_use",
+			err:          fmt.Errorf("%w: tag is still assigned to saved keywords", domain.ErrTagInUse),
+			wantCode:     "tag_in_use",
+			wantContains: "still assigned",
+			forbidLeaks:  []string{"domain:", "SECRET_VALUE_CANARY"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			out := MapToolError("external_check", tc.err, newCapturingLogger(&buf))
+			if !out.IsError {
+				t.Fatalf("IsError = false, want true")
+			}
+			gotCode := errorCode(t, out)
+			if gotCode == "internal_error" {
+				t.Fatalf("code fell through to internal_error, want %q", tc.wantCode)
+			}
+			if gotCode != tc.wantCode {
+				t.Fatalf("code = %q, want %q", gotCode, tc.wantCode)
+			}
+			sc := structured(t, out)
+			msg, _ := sc["message"].(string)
+			if strings.TrimSpace(msg) == "" {
+				t.Fatalf("message is empty for code %q", tc.wantCode)
+			}
+			if tc.wantContains != "" && !strings.Contains(msg, tc.wantContains) {
+				t.Fatalf("message = %q, want substring %q", msg, tc.wantContains)
+			}
+			if wantText := msg + " (code: " + tc.wantCode + ")"; out.Text != wantText {
+				t.Fatalf("Text = %q, want %q", out.Text, wantText)
+			}
+			for _, leak := range tc.forbidLeaks {
+				if strings.Contains(out.Text, leak) || strings.Contains(fmt.Sprint(sc), leak) {
+					t.Fatalf("output leaked %q: text=%q structured=%v", leak, out.Text, sc)
+				}
+			}
+		})
+	}
+}
+
 func TestAssertOpenOutputSchema_RecursiveWalk(t *testing.T) {
 	open := `{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -357,5 +474,19 @@ func TestAssertOpenOutputSchema_RecursiveWalk(t *testing.T) {
 		if err := AssertOpenOutputSchema(json.RawMessage(bad)); err == nil {
 			t.Fatalf("AssertOpenOutputSchema(%q) = nil, want error", bad)
 		}
+	}
+}
+
+func TestMapToolError_TypedNilAiVisibilityErrorDoesNotPanic(t *testing.T) {
+	var typedNil *aivis.AiVisibilityError
+	var err error = typedNil
+
+	var buf bytes.Buffer
+	out := MapToolError("get_ai_visibility_tracker", err, newCapturingLogger(&buf))
+	if !out.IsError {
+		t.Fatalf("IsError = false, want true")
+	}
+	if got := errorCode(t, out); got != "internal_error" {
+		t.Fatalf("code = %q, want %q", got, "internal_error")
 	}
 }

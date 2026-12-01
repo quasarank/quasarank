@@ -20,9 +20,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/quasarank/quasarank/internal/app/aivis"
 	"github.com/quasarank/quasarank/internal/app/audit"
+	"github.com/quasarank/quasarank/internal/app/backlinks"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/domainintel"
 	"github.com/quasarank/quasarank/internal/app/jobs"
+	"github.com/quasarank/quasarank/internal/app/keywords"
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
@@ -150,14 +154,18 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 			broker := httpserver.NewEventBroker()
 			defer broker.Close()
 
-			reg, err := newProviderRegistry(cfg, deps.AuditNetGuard)
+			cache := filecache.New(cfg.CacheDir)
+			extRT := newExternalRuntime(cfg, bundle, cache, deps)
+			reg, err := newProviderRegistry(cfg, deps.AuditNetGuard, provider.LocalImplementations{
+				AIVisibilityEvaluator: aivis.NewLocalEvaluator(),
+				SearchDataEnricher:    extRT.serpEnricher,
+			})
 			if err != nil {
 				return fmt.Errorf("init provider registry: %w", err)
 			}
 
 			projectsSvc := projects.NewService(bundle.Projects)
 			projCtxSvc := projctx.NewService(bundle.Context, projectsSvc)
-			cache := filecache.New(cfg.CacheDir)
 			jobsStore := bundle.Jobs
 			jobsRepo := jobs.NewRepository(jobsStore)
 			jobsEngine := jobs.NewEngine(jobsStore, broker, jobs.EngineConfig{})
@@ -169,16 +177,17 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 			auditLookup := outboundLookupHostIPs(cfg, deps.AuditNetGuard)
 			auditRepo := bundle.Audits
 			rt := newAuditRuntime(auditRuntimeOptions{
-				repo:          auditRepo,
-				projects:      projectsSvc,
-				cache:         cache,
-				masterKey:     masterKey,
-				cfg:           cfg,
-				deps:          deps,
-				allowLoopback: auditAllowLoopback,
-				loopbackOnly:  loopbackOnlyMode(cfg),
-				lookupHostIPs: auditLookup,
-				logger:        logger,
+				repo:                  auditRepo,
+				projects:              projectsSvc,
+				cache:                 cache,
+				masterKey:             masterKey,
+				cfg:                   cfg,
+				deps:                  deps,
+				allowLoopback:         auditAllowLoopback,
+				loopbackOnly:          loopbackOnlyMode(cfg),
+				lookupHostIPs:         auditLookup,
+				paidLighthouseFetcher: extRT.dfs.FetchPaidLighthouse,
+				logger:                logger,
 			})
 			// Resolve the signer state once at startup so a malformed JWK or origin from
 			// env/.env logs its single redacted warning now; crawling stays unsigned.
@@ -204,6 +213,21 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 				return fmt.Errorf("register site_audit handler: %w", err)
 			}
 
+			aivisRT := newAIVisRuntime(aivisRuntimeOptions{
+				cfg:        cfg,
+				repo:       bundle.AIVisRepo,
+				projects:   projectsSvc,
+				projCtx:    projCtxSvc,
+				external:   extRT,
+				jobsRepo:   jobsRepo,
+				jobsEngine: jobsEngine,
+				registry:   reg,
+				events:     broker,
+			})
+			if err := jobsEngine.Register(aivisRT.job); err != nil {
+				return fmt.Errorf("register ai_visibility_run handler: %w", err)
+			}
+
 			ng, _ := buildOutboundNetGuard(cfg, deps.ScraperNetGuard,
 				netguard.WithTimeout(scrape.FetchTimeout),
 				netguard.WithMaxBodyBytes(scrape.MaxResponseBytes),
@@ -211,15 +235,73 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 			scraper := scrape.New(ng, func() domain.PageRenderer {
 				return reg.PageRenderer()
 			})
+			websiteSvc := projctx.NewWebsiteService(projctx.WebsiteServiceOptions{
+				Projects:       projectsSvc,
+				Store:          bundle.Context,
+				Scraper:        scraper,
+				LLM:            extRT.llm,
+				DataForSEO:     extRT.dfs,
+				BudgetGuard:    extRT.budgetGuard,
+				TrackingSeeder: aivis.NewWebsiteTrackingSeederAdapter(aivisRT.config, logger),
+				Logger:         logger,
+			})
+			locationCatalog := keywords.NewLocationCatalog(extRT.dfs, cache)
+			keywordsSvc := keywords.NewService(keywords.ServiceOptions{
+				Repo:        bundle.KeywordsRepo,
+				Projects:    projectsSvc,
+				Cache:       cache,
+				DataForSEO:  extRT.dfs,
+				BudgetGuard: extRT.budgetGuard,
+				Locations:   locationCatalog,
+				RegistryProvider: func() *provider.Registry {
+					return reg
+				},
+				WebsiteResearcher: websiteSvc,
+				TrackerTopics:     aivisRT.config,
+				Logger:            logger,
+			})
+			aivisStateless := newAIVisStatelessRuntime(aivisStatelessRuntimeOptions{
+				repo:              bundle.AIVisRepo,
+				runtime:           aivisRT,
+				websiteResearcher: aivis.NewWebsiteResearcherAdapter(websiteSvc),
+				cache:             cache,
+				registry:          reg,
+			})
+			backlinksSvc := backlinks.NewService(backlinks.ServiceOptions{
+				DFS:         extRT.dfs,
+				BudgetGuard: extRT.budgetGuard,
+				Cache:       cache,
+				Snapshots:   bundle.BacklinkSnapshots,
+				Projects:    projectsSvc,
+				Logger:      logger,
+			})
+			domainIntelSvc := domainintel.NewService(domainintel.ServiceOptions{
+				DFS:         extRT.dfs,
+				BudgetGuard: extRT.budgetGuard,
+				Cache:       cache,
+				Projects:    projectsSvc,
+				Keywords:    keywordsSvc,
+				Locations:   locationCatalog,
+				Logger:      logger,
+			})
 
 			// /mcp serves the same services as the REST API. BearerToken comes from the
 			// resolved startup configuration (Process ENV > .env); restart quasarank web
 			// to pick up token changes written to .env.
 			mcpRegistry, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
-				ProjectToolDeps: mcptransport.ProjectToolDeps{Projects: projectsSvc, Context: projCtxSvc},
-				AuditToolDeps:   mcptransport.AuditToolDeps{Audits: auditSvc},
-				Widgets:         mcptransport.NewWidgetStore(cache, projectsSvc, logger),
-				Logger:          logger,
+				ProjectToolDeps:    mcptransport.ProjectToolDeps{Projects: projectsSvc, Context: projCtxSvc, Website: websiteSvc},
+				KeywordsToolDeps:   mcptransport.KeywordsToolDeps{Keywords: keywordsSvc},
+				AuditToolDeps:      mcptransport.AuditToolDeps{Audits: auditSvc},
+				BacklinksToolDeps:  mcptransport.BacklinksToolDeps{Backlinks: backlinksSvc},
+				DomainSerpToolDeps: mcptransport.DomainSerpToolDeps{DomainIntel: domainIntelSvc, Locations: locationCatalog},
+				AIVisToolDeps: mcptransport.AIVisToolDeps{
+					Config:   aivisRT.config,
+					Results:  aivisRT.results,
+					Research: aivisStateless.research,
+					Explorer: aivisStateless.explorer,
+				},
+				Widgets: mcptransport.NewWidgetStore(cache, projectsSvc, logger),
+				Logger:  logger,
 			})
 			if err != nil {
 				return fmt.Errorf("build mcp tool registry: %w", err)
@@ -238,8 +320,20 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 			httpOpts.JobsRepo = jobsRepo
 			httpOpts.Scraper = scraper
 			httpOpts.ProjectContext = projCtxSvc
+			httpOpts.WebsiteResearch = websiteSvc
+			httpOpts.Keywords = keywordsSvc
 			httpOpts.Audits = auditSvc
 			httpOpts.WebBotAuth = rt.signer
+			httpOpts.BudgetGuard = extRT.budgetGuard
+			httpOpts.DataForSEO = extRT.dfs
+			httpOpts.LLMClient = extRT.llm
+			httpOpts.AIVisConfig = aivisRT.config
+			httpOpts.AIVisResults = aivisRT.results
+			httpOpts.AIVisResearch = aivisStateless.research
+			httpOpts.AIVisExplorer = aivisStateless.explorer
+			httpOpts.AIVisBrandLookup = aivisStateless.brandLookup
+			httpOpts.Backlinks = backlinksSvc
+			httpOpts.DomainIntel = domainIntelSvc
 
 			srv, err := httpserver.New(httpOpts)
 			if err != nil {

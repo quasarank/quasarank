@@ -98,6 +98,30 @@ const sampleHealth = {
   },
 };
 
+const sampleBudgetSummary = {
+  utc_day: '2026-11-24',
+  single_call_usd_limit: 2.0,
+  daily_usd_limit: 10.0,
+  today_spend_usd: 0.0,
+  today_settled_usd: 0.0,
+  today_reserved_usd: 0.0,
+  remaining_daily_usd: 10.0,
+  rolling_30d_spend_usd: 0.0,
+  today_paid_call_count: 0,
+  today_free_call_count: 0,
+  providers: {
+    dataforseo: { configured: false, mode: 'none' },
+    openrouter: {
+      configured: false,
+      base_url: 'https://openrouter.ai/api/v1',
+      model: 'openai/gpt-5.6-luna',
+    },
+  },
+  by_provider_30d: [],
+  total_entries: 0,
+  recent_entries: [],
+};
+
 describe('StatusShell', () => {
   beforeEach(() => {
     MockEventSource.instances = [];
@@ -119,6 +143,9 @@ describe('StatusShell', () => {
       }
       if (url === '/api/v1/session') {
         return jsonResponse({ authenticated: true }, 200);
+      }
+      if (url.startsWith('/api/v1/budget/summary')) {
+        return jsonResponse(sampleBudgetSummary, 200);
       }
       return jsonResponse({ error: 'not found' }, 404);
     });
@@ -177,6 +204,9 @@ describe('StatusShell', () => {
         }
         return jsonResponse({ error: 'unauthorized' }, 401);
       }
+      if (url.startsWith('/api/v1/budget/summary')) {
+        return jsonResponse(sampleBudgetSummary, 200);
+      }
       return jsonResponse({ error: 'not found' }, 404);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -186,6 +216,13 @@ describe('StatusShell', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toBeInTheDocument();
+
+    // Unauthenticated view must never issue budget or external probes.
+    const preAuthExternalCalls = fetchMock.mock.calls.filter(([reqUrl]) => {
+      const target = typeof reqUrl === 'string' ? reqUrl : reqUrl.toString();
+      return target.startsWith('/api/v1/budget/') || target.startsWith('/api/v1/external/');
+    });
+    expect(preAuthExternalCalls).toHaveLength(0);
 
     const input = screen.getByLabelText(/bootstrap token/i);
     await user.type(input, 'abc123');
@@ -231,6 +268,12 @@ describe('StatusShell', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/invalid bootstrap token/i);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    const externalCalls = fetchMock.mock.calls.filter(([reqUrl]) => {
+      const target = typeof reqUrl === 'string' ? reqUrl : reqUrl.toString();
+      return target.startsWith('/api/v1/budget/') || target.startsWith('/api/v1/external/');
+    });
+    expect(externalCalls).toHaveLength(0);
   });
 
   it('renders non-numeric dev version without a redundant v prefix', async () => {
@@ -241,6 +284,9 @@ describe('StatusShell', () => {
       }
       if (url === '/api/v1/session') {
         return jsonResponse({ authenticated: true }, 200);
+      }
+      if (url.startsWith('/api/v1/budget/summary')) {
+        return jsonResponse(sampleBudgetSummary, 200);
       }
       return jsonResponse({ error: 'not found' }, 404);
     });
@@ -281,6 +327,9 @@ describe('StatusShell', () => {
           return jsonResponse({ error: 'unauthorized' }, 401);
         }
         return jsonResponse({ authenticated: true }, 200);
+      }
+      if (url.startsWith('/api/v1/budget/summary')) {
+        return jsonResponse(sampleBudgetSummary, 200);
       }
       return jsonResponse({ error: 'not found' }, 404);
     });

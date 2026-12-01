@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   createColumnHelper,
   flexRender,
@@ -7,11 +7,17 @@ import {
 } from '@tanstack/react-table';
 import { cva } from 'class-variance-authority';
 import { Activity, Database, Radio, Server, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { twMerge } from 'tailwind-merge';
 import { useOptionalWorkspace } from '../components/AppShell';
+import {
+  BudgetSpendLedgerCard,
+  type LedgerChannelFilter,
+  type LedgerProviderFilter,
+} from '../components/status/BudgetSpendLedgerCard';
+import { ExternalConnectivityCard } from '../components/status/ExternalConnectivityCard';
 import { useJobEventStream } from '../hooks/useJobEventStream';
-import { UnauthorizedError, checkSession, fetchHealth } from '../lib/api';
+import { UnauthorizedError, checkSession, fetchBudgetSummary, fetchHealth } from '../lib/api';
 
 interface SlotRow {
   slot: string;
@@ -89,6 +95,21 @@ export function StatusShell() {
   const isLocked = workspace ? workspace.isLocked : standaloneLocked;
   const sseStatus = workspace ? workspace.sseStatus : standaloneSse.sseStatus;
   const heartbeatCount = workspace ? workspace.heartbeatCount : standaloneSse.heartbeatCount;
+
+  const [ledgerChannel, setLedgerChannel] = useState<LedgerChannelFilter>('all');
+  const [ledgerProvider, setLedgerProvider] = useState<LedgerProviderFilter>('all');
+
+  const budgetSummaryQuery = useQuery({
+    queryKey: ['budget-summary', { channel: ledgerChannel, provider: ledgerProvider }],
+    queryFn: () =>
+      fetchBudgetSummary({
+        channel: ledgerChannel === 'all' ? undefined : ledgerChannel,
+        provider: ledgerProvider === 'all' ? undefined : ledgerProvider,
+      }),
+    enabled: isAuthenticated,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
 
   const slotRows = useMemo<SlotRow[]>(() => {
     const slots = healthQuery.data?.slots ?? {};
@@ -246,6 +267,21 @@ export function StatusShell() {
             </table>
           </div>
         </section>
+
+        {isAuthenticated && (
+          <>
+            <ExternalConnectivityCard providers={budgetSummaryQuery.data?.providers} />
+            <BudgetSpendLedgerCard
+              summary={budgetSummaryQuery.data}
+              isLoading={budgetSummaryQuery.isLoading}
+              error={budgetSummaryQuery.error instanceof Error ? budgetSummaryQuery.error : null}
+              channel={ledgerChannel}
+              onChannelChange={setLedgerChannel}
+              provider={ledgerProvider}
+              onProviderChange={setLedgerProvider}
+            />
+          </>
+        )}
       </div>
     </div>
   );

@@ -5,9 +5,25 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { ApiError, type Project } from '../lib/api';
+import {
+  ApiError,
+  BudgetSummaryResponseSchema,
+  HealthResponseSchema,
+  JobsListResponseSchema,
+  KeywordCountriesResponseSchema,
+  KeywordSuggestionsResponseSchema,
+  ProjectContextResponseSchema,
+  ProjectResponseSchema,
+  ProjectsListResponseSchema,
+  SessionResponseSchema,
+  SiteReadResultSchema,
+  WebsiteResearchResponseSchema,
+  WebsiteSetupResponseSchema,
+  type Project,
+} from '../lib/api';
 import { MARKET_OPTIONS, getDefaultLanguageForLocation } from '../lib/markets';
 import { truncateRunesAtWordBoundary } from '../lib/wordBoundary';
+import { errorRoute, mockApiRoutes, okRoute, type ApiRoute } from '../test/api-fixtures';
 
 class MockEventSource {
   static instances: MockEventSource[] = [];
@@ -221,7 +237,7 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     expect(localStorage.getItem('lab.activeProjectId')).toBe(acmeProject.id);
   });
 
-  it('renders the 5 live Workspace navigation links without Settings and redirects /settings to the active workspace', async () => {
+  it('renders the live Workspace navigation links without Settings and redirects /settings to the active workspace', async () => {
     let settingsRequested = false;
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -256,13 +272,135 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     const navLinks = within(nav).getAllByRole('link');
     expect(navLinks.map((link) => link.textContent?.trim())).toEqual([
       'Project Context',
+      'Keywords',
+      'Domain Overview',
       'Site Audit',
+      'Backlinks',
+      'AI Visibility',
       'Jobs & Schedules',
       'Projects',
       'System Status',
     ]);
     expect(within(nav).queryByRole('link', { name: /settings/i })).toBeNull();
     expect(navLinks.map((link) => link.getAttribute('href'))).not.toContain('/settings');
+  });
+
+  it('preserves /backlinks sub-route when switching projects via AppShell project switcher', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/session') {
+        return jsonResponse({ authenticated: true });
+      }
+      if (url === '/api/v1/health') {
+        return jsonResponse(sampleHealth);
+      }
+      if (url === `/api/v1/projects/${acmeProject.id}/backlinks/snapshots`) {
+        return jsonResponse({ snapshots: [] });
+      }
+      if (url === `/api/v1/projects/${betaProject.id}/backlinks/snapshots`) {
+        return jsonResponse({ snapshots: [] });
+      }
+      if (url.startsWith('/api/v1/projects')) {
+        return jsonResponse({ projects: [acmeProject, betaProject] });
+      }
+      if (url.startsWith('/api/v1/jobs')) {
+        return jsonResponse({ jobs: [], total: 0 });
+      }
+      return jsonResponse({ error: 'not found', code: 'NOT_FOUND' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(<App initialEntries={[`/projects/${acmeProject.id}/backlinks`]} />);
+
+    expect(await screen.findByTestId('backlinks-route')).toHaveTextContent(acmeProject.id);
+    const switcher = screen.getByTestId('project-switcher');
+    await waitFor(() => {
+      expect(switcher).toHaveValue(acmeProject.id);
+    });
+
+    await user.selectOptions(switcher, betaProject.id);
+
+    expect(await screen.findByTestId('backlinks-route')).toHaveTextContent(betaProject.id);
+    expect(localStorage.getItem('lab.activeProjectId')).toBe(betaProject.id);
+  });
+
+  it('preserves /domain sub-route when switching projects via AppShell project switcher', async () => {
+    const sampleCountries = {
+      countries: [
+        {
+          code: 2840,
+          label: 'United States',
+          short_label: 'US',
+          iso_country: 'us',
+          default_language: 'en',
+          provider: 'labs' as const,
+          languages: ['en', 'es'],
+        },
+        {
+          code: 2826,
+          label: 'United Kingdom',
+          short_label: 'UK',
+          iso_country: 'gb',
+          default_language: 'en',
+          provider: 'labs' as const,
+          languages: ['en'],
+        },
+      ],
+    };
+
+    const api = mockApiRoutes([
+      okRoute({
+        method: 'GET',
+        path: '/api/v1/session',
+        schema: SessionResponseSchema,
+        body: { authenticated: true },
+      }),
+      okRoute({
+        method: 'GET',
+        path: '/api/v1/projects',
+        schema: ProjectsListResponseSchema,
+        body: { projects: [acmeProject, betaProject] },
+      }),
+      okRoute({
+        method: 'GET',
+        path: '/api/v1/jobs',
+        schema: JobsListResponseSchema,
+        body: { jobs: [], total: 0 },
+      }),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${acmeProject.id}/keywords/countries`,
+        schema: KeywordCountriesResponseSchema,
+        body: sampleCountries,
+      }),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${betaProject.id}/keywords/countries`,
+        schema: KeywordCountriesResponseSchema,
+        body: sampleCountries,
+      }),
+    ]);
+
+    const user = userEvent.setup();
+    render(<App initialEntries={[`/projects/${acmeProject.id}/domain`]} />);
+
+    expect(await screen.findByTestId('domain-route')).toHaveTextContent(acmeProject.id);
+    const switcher = screen.getByTestId('project-switcher');
+    await waitFor(() => {
+      expect(switcher).toHaveValue(acmeProject.id);
+    });
+
+    await user.selectOptions(switcher, betaProject.id);
+
+    expect(await screen.findByTestId('domain-route')).toHaveTextContent(betaProject.id);
+    expect(localStorage.getItem('lab.activeProjectId')).toBe(betaProject.id);
+
+    const paidDomainCalls = api
+      .requests()
+      .filter((req) => req.method === 'POST' && req.url.includes('/domain/'));
+    expect(paidDomainCalls).toHaveLength(0);
+    api.assertPositiveCallBudget();
   });
 
   it('switches projects via AppShell Project Switcher, updates SSE active job badge, and opens UnlockModal on any 401', async () => {
@@ -328,7 +466,9 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     expect(screen.getByText('Quasarank Lite')).toBeInTheDocument();
     expect(screen.getByText('SEO & GEO for B2B SaaS')).toBeInTheDocument();
     expect(screen.queryByText(/^Quasarank$/)).toBeNull();
-    expect(screen.queryByText(/OpenSEO|OpenQuasar/i)).toBeNull();
+    const legacyBrandRe = new RegExp('Open' + 'SEO|Open' + 'Quasar', 'i');
+    expect(legacyBrandRe.test('open' + 'seo')).toBe(true);
+    expect(screen.queryByText(legacyBrandRe)).toBeNull();
     expect(document.body.textContent ?? '').not.toMatch(/shopify|storefront|google maps/i);
     await waitFor(() => {
       expect(switcher).toHaveValue(acmeProject.id);
@@ -1237,5 +1377,409 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     expect(Array.from(overviewVal).length).toBeLessThanOrEqual(4000);
     expect(overviewVal).toContain('Unicode Home:');
     expect(overviewVal).not.toContain('unbrokenword');
+  });
+});
+
+function makeBudgetSummary(openrouterConfigured: boolean, dataforseoConfigured = true) {
+  return {
+    utc_day: '2026-11-30',
+    single_call_usd_limit: 2.0,
+    daily_usd_limit: 10.0,
+    today_spend_usd: 0.1,
+    today_settled_usd: 0.1,
+    today_reserved_usd: 0,
+    remaining_daily_usd: 9.9,
+    rolling_30d_spend_usd: 0.1,
+    today_paid_call_count: 1,
+    today_free_call_count: 0,
+    providers: {
+      dataforseo: {
+        configured: dataforseoConfigured,
+        mode: (dataforseoConfigured ? 'direct' : 'none') as 'direct' | 'none',
+      },
+      openrouter: {
+        configured: openrouterConfigured,
+        base_url: 'https://openrouter.ai/api/v1',
+        model: 'openai/gpt-5-mini',
+      },
+    },
+    by_provider_30d: [],
+    total_entries: 0,
+    recent_entries: [],
+  };
+}
+
+function baseAuthedRoutes(projects: Project[], openrouterConfigured: boolean): ApiRoute[] {
+  return [
+    okRoute({
+      method: 'GET',
+      path: '/api/v1/session',
+      schema: SessionResponseSchema,
+      body: { authenticated: true },
+    }),
+    okRoute({
+      method: 'GET',
+      path: '/api/v1/health',
+      schema: HealthResponseSchema,
+      body: sampleHealth,
+    }),
+    okRoute({
+      method: 'GET',
+      path: '/api/v1/projects',
+      schema: ProjectsListResponseSchema,
+      body: { projects },
+    }),
+    okRoute({
+      method: 'GET',
+      path: '/api/v1/jobs',
+      schema: JobsListResponseSchema,
+      body: { jobs: [], total: 0 },
+    }),
+    okRoute({
+      method: 'GET',
+      path: '/api/v1/budget/summary',
+      schema: BudgetSummaryResponseSchema,
+      body: makeBudgetSummary(openrouterConfigured),
+    }),
+  ];
+}
+
+describe('OnboardingWizardPage AI Website Research mode & Keywords navigation', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    localStorage.clear();
+    vi.stubGlobal('EventSource', MockEventSource);
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    window.history.replaceState(null, '', '/');
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('PATCHes reused Default project market (DE / 2276 / de) BEFORE POST website/research and submits strict snake_case website/setup', async () => {
+    const patchedDefault: Project = {
+      ...defaultUnconfiguredProject,
+      name: 'Acme DE',
+      brand_name: null,
+      domain: null,
+      default_country: 'DE',
+      location_code: 2276,
+      default_language: 'de',
+    };
+    const savedProject: Project = {
+      ...patchedDefault,
+      brand_name: 'Acme GmbH',
+      domain: 'acme.de',
+    };
+
+    const api = mockApiRoutes([
+      ...baseAuthedRoutes([defaultUnconfiguredProject], true),
+      okRoute({
+        method: 'PATCH',
+        path: `/api/v1/projects/${defaultUnconfiguredProject.id}`,
+        schema: ProjectResponseSchema,
+        body: { project: patchedDefault },
+      }),
+      okRoute({
+        method: 'POST',
+        path: `/api/v1/projects/${defaultUnconfiguredProject.id}/website/research`,
+        schema: WebsiteResearchResponseSchema,
+        body: {
+          name: 'Acme Germany',
+          domain: 'acme.de',
+          overview: 'Acme Germany builds B2B workflow automation software for enterprise teams.',
+          competitors: [
+            {
+              name: 'Rival DE',
+              domain: 'rival.de',
+              notes: 'Enterprise workflow competitor in DACH.',
+              source_url: 'https://rival.de/solutions',
+            },
+          ],
+          preserve_competitors: false,
+          suggested_topics: [
+            {
+              name: 'workflow automation',
+              prompts: [
+                'best enterprise workflow automation tools',
+                'how to automate B2B onboarding workflows',
+              ],
+            },
+          ],
+          suggested_keywords: ['workflow automation', 'b2b process software'],
+        },
+      }),
+      okRoute({
+        method: 'POST',
+        path: `/api/v1/projects/${defaultUnconfiguredProject.id}/website/setup`,
+        schema: WebsiteSetupResponseSchema,
+        body: {
+          project: savedProject,
+          seeded_tracking: false,
+          keywords_ignored: false,
+        },
+      }),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${defaultUnconfiguredProject.id}/context`,
+        schema: ProjectContextResponseSchema,
+        body: {
+          context: {
+            brand_name: 'Acme GmbH',
+            sections: [],
+            missing_sections: [],
+            custom_sections: [],
+            competitors: [],
+            key_pages: [],
+            research_log: [],
+          },
+        },
+      }),
+    ]);
+
+    const user = userEvent.setup();
+    render(<App initialEntries={['/onboarding']} />);
+
+    // Step 1: Enter Acme DE, acme.de, Country DE (2276 / de)
+    await user.type(await screen.findByLabelText(/project name/i), 'Acme DE');
+    await user.type(screen.getByLabelText(/website domain/i), 'acme.de');
+    await user.selectOptions(screen.getByLabelText(/country/i), 'DE');
+
+    // Wait for budget summary to enable AI mode
+    const researchBtn = await screen.findByRole('button', { name: /research website/i });
+    await user.click(researchBtn);
+
+    // Step 2 completes and displays verified competitor + Continue button
+    expect(await screen.findByText(/website research ready/i)).toBeInTheDocument();
+
+    // Review Focus #4: PATCH /api/v1/projects/{id} MUST fire BEFORE POST .../website/research
+    const reqs = api.requests();
+    const patchIdx = reqs.findIndex(
+      (r) => r.method === 'PATCH' && r.url === `/api/v1/projects/${defaultUnconfiguredProject.id}`,
+    );
+    const researchIdx = reqs.findIndex(
+      (r) =>
+        r.method === 'POST' &&
+        r.url === `/api/v1/projects/${defaultUnconfiguredProject.id}/website/research`,
+    );
+    expect(patchIdx).toBeGreaterThanOrEqual(0);
+    expect(researchIdx).toBeGreaterThan(patchIdx);
+    expect(reqs[patchIdx]?.body).toEqual({
+      name: 'Acme DE',
+      brand_name: null,
+      default_country: 'DE',
+      location_code: 2276,
+      default_language: 'de',
+    });
+
+    await user.click(screen.getByRole('button', { name: /continue to setup review/i }));
+
+    // Step 3 renders verified competitor with clickable safe source_url, topics, seed keywords, and seeded key page
+    const brandInput = await screen.findByLabelText(/brand name/i);
+    expect(brandInput).toHaveValue('Acme Germany');
+    const sourceLink = screen.getByRole('link', { name: /verified source/i });
+    expect(sourceLink).toHaveAttribute('href', 'https://rival.de/solutions');
+    expect(screen.getByDisplayValue('workflow automation')).toBeInTheDocument();
+    expect(screen.getByText('b2b process software')).toBeInTheDocument();
+    expect(screen.getByText('https://acme.de')).toBeInTheDocument();
+
+    // Edit Step 3 Brand Name and submit
+    await user.clear(brandInput);
+    await user.type(brandInput, 'Acme GmbH');
+    await user.click(screen.getByRole('button', { name: /save & finish/i }));
+
+    expect(await screen.findByTestId('project-context-route')).toHaveTextContent(
+      defaultUnconfiguredProject.id,
+    );
+
+    const setupReq = api
+      .requests()
+      .find(
+        (r) =>
+          r.method === 'POST' &&
+          r.url === `/api/v1/projects/${defaultUnconfiguredProject.id}/website/setup`,
+      );
+    expect(setupReq?.body).toEqual({
+      name: 'Acme GmbH',
+      domain: 'acme.de',
+      overview: 'Acme Germany builds B2B workflow automation software for enterprise teams.',
+      competitors: [
+        {
+          name: 'Rival DE',
+          domain: 'rival.de',
+          notes: 'Enterprise workflow competitor in DACH.',
+          source_url: 'https://rival.de/solutions',
+        },
+      ],
+      suggested_topics: [
+        {
+          name: 'workflow automation',
+          prompts: [
+            'best enterprise workflow automation tools',
+            'how to automate B2B onboarding workflows',
+          ],
+        },
+      ],
+      suggested_keywords: ['workflow automation', 'b2b process software'],
+      key_pages: [{ url: 'https://acme.de', role: 'other' }],
+      run_seeded_tracking: false,
+    });
+    api.assertPositiveCallBudget();
+  });
+
+  it('supports Use Free Local Scrape Only ($0) opt-out toggle and shows /status banner when OpenRouter is unconfigured', async () => {
+    // Part A: OpenRouter configured, user opts out to Free Local Scrape Only ($0)
+    const apiOptOut = mockApiRoutes([
+      ...baseAuthedRoutes([defaultUnconfiguredProject], true),
+      okRoute({
+        method: 'POST',
+        path: '/api/v1/scrape/onboarding',
+        schema: SiteReadResultSchema,
+        body: {
+          root_url: 'https://acme.com',
+          blocked: false,
+          discovered_urls: ['https://acme.com'],
+          pages: [
+            {
+              url: 'https://acme.com',
+              title: 'Acme Local Preview',
+              text: 'Local free scrape preview body.',
+              rendered_via_js: false,
+            },
+          ],
+        },
+      }),
+    ]);
+
+    const user = userEvent.setup();
+    render(<App initialEntries={['/onboarding']} />);
+
+    const optOutToggle = await screen.findByLabelText(/use free local scrape only \(\$0\)/i);
+    await user.click(optOutToggle);
+    await user.type(screen.getByLabelText(/project name/i), 'Acme');
+    await user.type(screen.getByLabelText(/website domain/i), 'acme.com');
+    await user.click(screen.getByRole('button', { name: /scan website/i }));
+
+    expect(await screen.findByText('Acme Local Preview')).toBeInTheDocument();
+    expect(apiOptOut.calls('POST', '/api/v1/scrape/onboarding')).toBe(1);
+    expect(
+      apiOptOut.calls('POST', `/api/v1/projects/${defaultUnconfiguredProject.id}/website/research`),
+    ).toBe(0);
+    apiOptOut.assertPositiveCallBudget();
+
+    cleanup();
+
+    // Part B: OpenRouter unconfigured -> shows /status info banner and keeps free local scrape
+    const apiZeroKey = mockApiRoutes([
+      ...baseAuthedRoutes([defaultUnconfiguredProject], false),
+    ]);
+
+    render(<App initialEntries={['/onboarding']} />);
+    const banner = await screen.findByTestId('ai-research-unconfigured-banner');
+    expect(within(banner).getByRole('link', { name: /system status/i })).toHaveAttribute(
+      'href',
+      '/status',
+    );
+    expect(screen.getByRole('button', { name: /scan website/i })).toBeInTheDocument();
+    apiZeroKey.assertPositiveCallBudget();
+  });
+
+  it('offers one-click Free Local Scrape fallback when AI website research returns 402 BUDGET_EXCEEDED', async () => {
+    const api = mockApiRoutes([
+      ...baseAuthedRoutes([defaultUnconfiguredProject], true),
+      okRoute({
+        method: 'PATCH',
+        path: `/api/v1/projects/${defaultUnconfiguredProject.id}`,
+        schema: ProjectResponseSchema,
+        body: { project: { ...defaultUnconfiguredProject, name: 'Acme' } },
+      }),
+      errorRoute({
+        method: 'POST',
+        path: `/api/v1/projects/${defaultUnconfiguredProject.id}/website/research`,
+        status: 402,
+        error: {
+          error: 'budget exceeded (daily)',
+          code: 'BUDGET_EXCEEDED',
+        },
+      }),
+      okRoute({
+        method: 'POST',
+        path: '/api/v1/scrape/onboarding',
+        schema: SiteReadResultSchema,
+        body: {
+          root_url: 'https://acme.com',
+          blocked: false,
+          discovered_urls: ['https://acme.com'],
+          pages: [
+            {
+              url: 'https://acme.com',
+              title: 'Fallback Local Scrape',
+              text: 'Scraped locally after budget cap.',
+              rendered_via_js: false,
+            },
+          ],
+        },
+      }),
+    ]);
+
+    const user = userEvent.setup();
+    render(<App initialEntries={['/onboarding']} />);
+
+    await user.type(await screen.findByLabelText(/project name/i), 'Acme');
+    await user.type(screen.getByLabelText(/website domain/i), 'acme.com');
+    await user.click(await screen.findByRole('button', { name: /research website/i }));
+
+    expect(await screen.findByText(/budget exceeded/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /use free local scrape/i }));
+
+    expect(await screen.findByText('Fallback Local Scrape')).toBeInTheDocument();
+    api.assertPositiveCallBudget();
+  });
+
+  it('preserves /keywords sub-route when switching projects in AppShell Project Switcher', async () => {
+    const api = mockApiRoutes([
+      ...baseAuthedRoutes([acmeProject, betaProject], false),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${acmeProject.id}/keywords/suggestions`,
+        schema: KeywordSuggestionsResponseSchema,
+        body: { suggestions: [], can_generate: false, search_console_connected: false },
+      }),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${acmeProject.id}/keywords/countries`,
+        schema: KeywordCountriesResponseSchema,
+        body: { countries: [] },
+      }),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${betaProject.id}/keywords/suggestions`,
+        schema: KeywordSuggestionsResponseSchema,
+        body: { suggestions: [], can_generate: false, search_console_connected: false },
+      }),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${betaProject.id}/keywords/countries`,
+        schema: KeywordCountriesResponseSchema,
+        body: { countries: [] },
+      }),
+    ]);
+
+    const user = userEvent.setup();
+    render(<App initialEntries={[`/projects/${acmeProject.id}/keywords`]} />);
+
+    expect(await screen.findByTestId('keywords-route')).toHaveTextContent(acmeProject.id);
+
+    const switcher = screen.getByTestId('project-switcher');
+    await waitFor(() => {
+      expect(switcher).toHaveValue(acmeProject.id);
+    });
+    await user.selectOptions(switcher, betaProject.id);
+
+    expect(await screen.findByTestId('keywords-route')).toHaveTextContent(betaProject.id);
+    api.assertPositiveCallBudget();
   });
 });

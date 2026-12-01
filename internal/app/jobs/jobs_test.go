@@ -531,7 +531,7 @@ func newPostgresJobsBackend(pool *pgxpool.Pool) jobsTestBackend {
 				ch1 <- wdOutcome{report: r, err: e}
 			}()
 
-			// Wait until AdvisoryLockWatchdog (0x4F53454F << 32 | 1) is visibly held in pg_locks.
+			// Wait until AdvisoryLockWatchdog (0x5153524B << 32 | 1) is visibly held in pg_locks.
 			lockWaitDeadline := time.Now().Add(3 * time.Second)
 			for {
 				var held bool
@@ -542,7 +542,7 @@ func newPostgresJobsBackend(pool *pgxpool.Pool) jobsTestBackend {
 						WHERE locktype = 'advisory'
 						  AND granted = TRUE
 						  AND objsubid = 1
-						  AND classid = 1330857295
+						  AND classid = 1364415051
 						  AND objid = 1
 					)
 				`).Scan(&held)
@@ -2724,7 +2724,7 @@ func TestEngine_AdvisoryUnlockFailureDiscardsConnAndHeartbeatLeaseDeadline(t *te
 				WHERE locktype = 'advisory'
 				  AND granted = TRUE
 				  AND objsubid = 1
-				  AND classid = 1330857295
+				  AND classid = 1364415051
 				  AND objid = 1
 				LIMIT 1
 			`).Scan(&holderPID)

@@ -1,0 +1,38 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "ai-models-chatgpt-200",
+  "provenance": "DataForSEO v3 ai_optimization/chat_gpt/llm_responses/models free catalog; synthetic",
+  "request": {
+    "method": "GET",
+    "path": "/v3/ai_optimization/chat_gpt/llm_responses/models",
+    "headers": {
+      "Authorization": "Basic *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000040",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0,
+          "path": ["v3", "ai_optimization", "chat_gpt", "llm_responses", "models"],
+          "result_count": 2,
+          "result": [
+            {"model_name": "gpt-5.6-luna"},
+            {"model_name": "gpt-5.5"}
+          ]
+        }
+      ]
+    }
+  }
+}

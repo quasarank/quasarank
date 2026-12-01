@@ -56,7 +56,6 @@ QUASARANK_MCP_BEARER_TOKEN=
 # --- External SEO & GEO Providers ---
 QUASARANK_DATAFORSEO_LOGIN=
 QUASARANK_DATAFORSEO_PASSWORD=
-QUASARANK_TREG_TOKEN=
 QUASARANK_OPENROUTER_API_KEY=
 QUASARANK_OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 QUASARANK_OPENROUTER_MODEL=
@@ -68,10 +67,8 @@ QUASARANK_PAGESPEED_API_KEY=
 # Empty or commented selects the public vendor default:
 #   PageSpeed:  https://www.googleapis.com/pagespeedonline/v5/runPagespeed
 #   DataForSEO: https://api.dataforseo.com
-#   Treg:       https://treg.to/call/dataforseo
 # QUASARANK_PAGESPEED_ENDPOINT=
 # QUASARANK_DATAFORSEO_BASE_URL=
-# QUASARANK_TREG_BASE_URL=
 
 # --- Technical Site Audit Crawler & Lighthouse ---
 QUASARANK_WEB_BOT_AUTH_JWK=

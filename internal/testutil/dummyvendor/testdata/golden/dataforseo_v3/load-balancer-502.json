@@ -1,0 +1,19 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "load-balancer-502",
+  "provenance": "Upstream HTTP 502 load balancer gateway failure mentioning balance substring; synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/domain_rank_overview/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 502,
+    "headers": {"Content-Type": "text/plain; charset=utf-8"},
+    "body_text": "502 Bad Gateway: upstream load balancer connection reset"
+  }
+}

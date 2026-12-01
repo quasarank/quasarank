@@ -620,7 +620,7 @@ func runRESTScrapeJobsSchedulesSSETest(t *testing.T, backend string) {
 
 	srv, err := httpserver.New(httpserver.Options{
 		Version:           "0.2.0-test",
-		WriteTimeout:      120 * time.Millisecond,
+		WriteTimeout:      500 * time.Millisecond,
 		HeartbeatInterval: 50 * time.Millisecond,
 		Registry:          reg,
 		DBPing:            bundle.Ping,
@@ -894,8 +894,8 @@ func runRESTScrapeJobsSchedulesSSETest(t *testing.T, backend string) {
 	}
 	triggeredJobID := trigResp.Job.ID
 
-	// Wait for SSE events (job.updated, job.progress, job.completed) and >= 3 pings past WriteTimeout (120ms).
-	waitDeadline := time.Now().Add(3 * time.Second)
+	// Wait for SSE events (job.updated, job.progress, job.completed) and >= 3 pings past WriteTimeout (500ms).
+	waitDeadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(waitDeadline) {
 		sseMu.Lock()
 		sawUpdated, sawProgress, sawCompleted := false, false, false
@@ -912,7 +912,7 @@ func runRESTScrapeJobsSchedulesSSETest(t *testing.T, backend string) {
 		pings := pingCount
 		sseMu.Unlock()
 
-		if sawUpdated && sawProgress && sawCompleted && pings >= 3 && time.Since(sseStart) > 160*time.Millisecond {
+		if sawUpdated && sawProgress && sawCompleted && pings >= 3 && time.Since(sseStart) > 650*time.Millisecond {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)

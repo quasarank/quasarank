@@ -1,0 +1,114 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "labs-related-keywords-200",
+  "provenance": "DataForSEO v3 dataforseo_labs/google/related_keywords/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/dataforseo_labs/google/related_keywords/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": ["0.keyword", "0.location_code", "0.language_code", "0.depth"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.01236,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000103",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.01236,
+          "path": ["v3", "dataforseo_labs", "google", "related_keywords", "live"],
+          "result_count": 1,
+          "data": {"keyword": "b2b crm software", "location_code": 2840, "language_code": "en", "depth": 3},
+          "result": [
+            {
+              "se_type": "google",
+              "seed_keyword": "b2b crm software",
+              "total_count": 3,
+              "items_count": 3,
+              "items": [
+                {
+                  "se_type": "google",
+                  "depth": 1,
+                  "keyword_data": {
+                    "keyword": "b2b sales automation",
+                    "keyword_info": {
+                      "search_volume": 2200,
+                      "cpc": 12.1,
+                      "competition": 0.61,
+                      "monthly_searches": [
+                        {"year": 2026, "month": 10, "search_volume": 2200}
+                      ]
+                    },
+                    "keyword_properties": {
+                      "keyword_difficulty": 47
+                    },
+                    "search_intent_info": {
+                      "main_intent": "commercial"
+                    }
+                  },
+                  "related_keywords": ["b2b crm software"]
+                },
+                {
+                  "se_type": "google",
+                  "depth": 2,
+                  "keyword_data": {
+                    "keyword": "enterprise lead routing",
+                    "keyword_info": {
+                      "search_volume": 1300,
+                      "cpc": 15.4,
+                      "competition": 0.52,
+                      "monthly_searches": [
+                        {"year": 2026, "month": 10, "search_volume": 1300}
+                      ]
+                    },
+                    "keyword_properties": {
+                      "keyword_difficulty": 41
+                    },
+                    "search_intent_info": {
+                      "main_intent": "informational"
+                    }
+                  },
+                  "related_keywords": ["b2b sales automation"]
+                },
+                {
+                  "se_type": "google",
+                  "depth": 3,
+                  "keyword_data": {
+                    "keyword": "crm integration api",
+                    "keyword_info": {
+                      "search_volume": 720,
+                      "cpc": 8.9,
+                      "competition": 0.34,
+                      "monthly_searches": [
+                        {"year": 2026, "month": 10, "search_volume": 720}
+                      ]
+                    },
+                    "keyword_properties": {
+                      "keyword_difficulty": 35
+                    },
+                    "search_intent_info": {
+                      "main_intent": "informational"
+                    }
+                  },
+                  "related_keywords": ["enterprise lead routing"]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

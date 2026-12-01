@@ -9,8 +9,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/quasarank/quasarank/internal/app/aivis"
+	"github.com/quasarank/quasarank/internal/app/backlinks"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
 	"github.com/quasarank/quasarank/internal/app/jobs"
+	"github.com/quasarank/quasarank/internal/app/keywords"
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
@@ -20,14 +23,18 @@ import (
 
 // Bundle holds the resolved database provider and its wired persistence adapters.
 type Bundle struct {
-	Provider string
-	Projects projects.Repository
-	Claims   projects.ClaimStore
-	Context  projctx.Store
-	Jobs     jobs.Store
-	Audits   domain.AuditRepository
-	Ping     func(context.Context) error
-	Close    func()
+	Provider          string
+	Projects          projects.Repository
+	Claims            projects.ClaimStore
+	Context           projctx.Store
+	Jobs              jobs.Store
+	Audits            domain.AuditRepository
+	SpendLedger       domain.SpendLedgerStore
+	KeywordsRepo      keywords.Repository
+	BacklinkSnapshots backlinks.SnapshotStore
+	AIVisRepo         aivis.Repository
+	Ping              func(context.Context) error
+	Close             func()
 }
 
 // Open resolves the active database backend from cfg, applies embedded migrations,
@@ -57,13 +64,17 @@ func Open(ctx context.Context, cfg config.Config, maxConnsCap int32) (*Bundle, e
 		}
 		var closeOnce sync.Once
 		return &Bundle{
-			Provider: config.DBProviderSQLite,
-			Projects: sqlite.NewProjectRepository(sdb),
-			Claims:   sqlite.NewClaimStore(sdb),
-			Context:  sqlite.NewContextStore(sdb),
-			Jobs:     sqlite.NewJobsStore(sdb),
-			Audits:   sqlite.NewAuditRepository(sdb),
-			Ping:     sdb.Ping,
+			Provider:          config.DBProviderSQLite,
+			Projects:          sqlite.NewProjectRepository(sdb),
+			Claims:            sqlite.NewClaimStore(sdb),
+			Context:           sqlite.NewContextStore(sdb),
+			Jobs:              sqlite.NewJobsStore(sdb),
+			Audits:            sqlite.NewAuditRepository(sdb),
+			SpendLedger:       sqlite.NewSpendLedgerStore(sdb),
+			KeywordsRepo:      sqlite.NewKeywordsRepository(sdb),
+			BacklinkSnapshots: sqlite.NewBacklinkSnapshotStore(sdb),
+			AIVisRepo:         sqlite.NewAIVisRepository(sdb),
+			Ping:              sdb.Ping,
 			Close: func() {
 				closeOnce.Do(func() {
 					_ = sdb.Close()
@@ -85,13 +96,17 @@ func Open(ctx context.Context, cfg config.Config, maxConnsCap int32) (*Bundle, e
 		}
 		var closeOnce sync.Once
 		return &Bundle{
-			Provider: config.DBProviderPostgres,
-			Projects: postgres.NewProjectRepository(pool),
-			Claims:   postgres.NewClaimStore(pool),
-			Context:  postgres.NewContextStore(pool),
-			Jobs:     postgres.NewJobsStore(pool),
-			Audits:   postgres.NewAuditRepository(pool),
-			Ping:     pool.Ping,
+			Provider:          config.DBProviderPostgres,
+			Projects:          postgres.NewProjectRepository(pool),
+			Claims:            postgres.NewClaimStore(pool),
+			Context:           postgres.NewContextStore(pool),
+			Jobs:              postgres.NewJobsStore(pool),
+			Audits:            postgres.NewAuditRepository(pool),
+			SpendLedger:       postgres.NewSpendLedgerStore(pool),
+			KeywordsRepo:      postgres.NewKeywordsRepository(pool),
+			BacklinkSnapshots: postgres.NewBacklinkSnapshotStore(pool),
+			AIVisRepo:         postgres.NewAIVisRepository(pool),
+			Ping:              pool.Ping,
 			Close: func() {
 				closeOnce.Do(pool.Close)
 			},

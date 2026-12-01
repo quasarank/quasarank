@@ -28,6 +28,7 @@ import (
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
+	"github.com/quasarank/quasarank/internal/infra/sqlite"
 	"github.com/quasarank/quasarank/internal/provider"
 	"github.com/quasarank/quasarank/internal/testutil"
 	"github.com/quasarank/quasarank/internal/testutil/mcptest"
@@ -144,11 +145,22 @@ func runParityScenario(t *testing.T, label string, cs *mcp.ClientSession, siteUR
 		t.Fatalf("%s: tools/list: %v", label, err)
 	}
 	sort.Slice(tools.Tools, func(i, j int) bool { return tools.Tools[i].Name < tools.Tools[j].Name })
+	toolNames := make(map[string]bool, len(tools.Tools))
 	for _, tool := range tools.Tools {
+		toolNames[tool.Name] = true
 		run.Tools = append(run.Tools, parityNormalize(t, label, tool))
 	}
-	if len(run.Tools) != 11 {
-		t.Fatalf("%s: tools/list returned %d tools, want 11", label, len(run.Tools))
+	if len(run.Tools) < 11 {
+		t.Fatalf("%s: tools/list returned %d tools, want at least 11", label, len(run.Tools))
+	}
+	for _, core := range []string{
+		"list_projects", "create_project", "get_project_context", "update_project_context",
+		"run_site_audit", "list_site_audits", "delete_site_audit", "get_audit_status",
+		"get_audit_issues", "get_audit_pages", "get_audit_lighthouse",
+	} {
+		if !toolNames[core] {
+			t.Fatalf("%s: tools/list missing Loop 1 core tool %q", label, core)
+		}
 	}
 
 	call := func(tool string, args map[string]any) map[string]any {
@@ -496,4 +508,71 @@ func runTransportParityForBackend(t *testing.T, backend string) parityRun {
 		}
 	}
 	return want
+}
+
+func TestLoop2Closure_SchemaVersionFrozenAtTwo(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		sqlitePath := testutil.NewTempSQLitePath(t)
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderSQLite
+		cfg.SQLitePath = sqlitePath
+		cfg.DatabaseURL = ""
+
+		bundle, err := db.Open(ctx, cfg, 2)
+		if err != nil {
+			t.Fatalf("db.Open(sqlite): %v", err)
+		}
+		t.Cleanup(bundle.Close)
+
+		sdb, err := sqlite.OpenDB(ctx, sqlitePath, 2)
+		if err != nil {
+			t.Fatalf("sqlite.OpenDB: %v", err)
+		}
+		t.Cleanup(func() { _ = sdb.Close() })
+
+		var schemaVersion int
+		if err := sdb.ReadDB().QueryRowContext(ctx, `SELECT schema_version FROM lab_schema_meta`).Scan(&schemaVersion); err != nil {
+			t.Fatalf("sqlite query lab_schema_meta: %v", err)
+		}
+		if schemaVersion != 2 {
+			t.Fatalf("sqlite lab_schema_meta.schema_version = %d, want 2", schemaVersion)
+		}
+	})
+
+	t.Run("postgres", func(t *testing.T) {
+		dsn := testutil.LoadTestDatabaseURL(t)
+		postgres.AcquireTestDBLock(t, dsn)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderPostgres
+		cfg.DatabaseURL = dsn
+
+		bundle, err := db.Open(ctx, cfg, 2)
+		if err != nil {
+			t.Fatalf("db.Open(postgres): %v", err)
+		}
+		t.Cleanup(bundle.Close)
+
+		pool, err := postgres.OpenPool(ctx, dsn, 2)
+		if err != nil {
+			t.Fatalf("postgres.OpenPool: %v", err)
+		}
+		t.Cleanup(pool.Close)
+
+		var schemaVersion int
+		if err := pool.QueryRow(ctx, `SELECT schema_version FROM lab_schema_meta`).Scan(&schemaVersion); err != nil {
+			t.Fatalf("postgres query lab_schema_meta: %v", err)
+		}
+		if schemaVersion != 2 {
+			t.Fatalf("postgres lab_schema_meta.schema_version = %d, want 2", schemaVersion)
+		}
+	})
 }

@@ -138,6 +138,198 @@ func (s *ContextStore) SaveOnboarding(
 	return updatedProj, projCtx, nil
 }
 
+// SaveWebsiteSetup atomically updates project brand_name, missing domain/ai_research_keywords,
+// business_overview, competitors (only when currently empty), and key_pages inside one
+// BEGIN IMMEDIATE transaction on WriteDB.
+func (s *ContextStore) SaveWebsiteSetup(
+	ctx context.Context,
+	projectID uuid.UUID,
+	author string,
+	prepare func(existing projects.Project, existingCompetitors []projctx.Competitor) (projctx.WebsiteSetupStoreInput, bool, error),
+) (projects.Project, bool, error) {
+	tx, err := s.db.WriteDB().BeginTx(ctx, nil)
+	if err != nil {
+		return projects.Project{}, false, fmt.Errorf("projctx: begin website setup tx: %w", MapError(err, ""))
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	projIDStr := projectID.String()
+	existing, err := scanProject(tx.QueryRowContext(ctx, `
+		SELECT `+projectSelectCols+`
+		FROM projects
+		WHERE id = ? AND archived_at IS NULL
+	`, projIDStr))
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	existingCompetitors, err := listCompetitorsSQLite(ctx, tx, projIDStr)
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	in, keywordsIgnored, err := prepare(existing, existingCompetitors)
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	var effectiveDomainArg any
+	if cleanDom := strings.TrimSpace(domain.SanitizeNUL(in.EffectiveDomain)); cleanDom != "" {
+		effectiveDomainArg = cleanDom
+	}
+	formattedKeywords := projctx.FormatAIResearchKeywords(in.AIResearchKeywords)
+	nowStr := FormatTime(time.Now().UTC())
+
+	updatedProj, err := scanProject(tx.QueryRowContext(ctx, `
+		UPDATE projects
+		SET brand_name = ?,
+		    domain = COALESCE(domain, ?),
+		    ai_research_keywords = CASE
+		        WHEN ai_research_keywords IS NULL OR trim(ai_research_keywords) = '' THEN ?
+		        ELSE ai_research_keywords
+		    END,
+		    updated_at = ?
+		WHERE id = ? AND archived_at IS NULL
+		RETURNING `+projectSelectCols,
+		sanitizeNullableString(in.BrandName),
+		effectiveDomainArg,
+		sanitizeNullableString(formattedKeywords),
+		nowStr,
+		projIDStr,
+	))
+	if err != nil {
+		return projects.Project{}, false, err
+	}
+
+	if cleanOverview := strings.TrimSpace(domain.SanitizeNUL(in.Overview)); cleanOverview != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO project_context_sections (
+				project_id, key, title, content, updated_at, updated_by
+			)
+			VALUES (?, ?, NULL, ?, ?, ?)
+			ON CONFLICT (project_id, key) DO NOTHING
+		`, projIDStr, projctx.SectionBusinessOverview, cleanOverview, nowStr, author); err != nil {
+			return projects.Project{}, false, MapError(err, "project not found")
+		}
+	}
+
+	if len(existingCompetitors) == 0 && len(in.Competitors) > 0 {
+		if err := insertWebsiteSetupCompetitorsSQLite(ctx, tx, projectID, in.Competitors, author, nowStr); err != nil {
+			return projects.Project{}, false, err
+		}
+	}
+
+	for _, kp := range in.KeyPages {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO project_key_pages (
+				id, project_id, url, role, topic, notes, updated_at, updated_by
+			)
+			VALUES (?, ?, ?, COALESCE(?, 'other'), ?, ?, ?, ?)
+			ON CONFLICT (project_id, url) DO NOTHING
+		`, uuid.NewString(), projIDStr, domain.SanitizeNUL(kp.URL), sanitizeNullableString(kp.Role), sanitizeNullableString(kp.Topic), sanitizeNullableString(kp.Notes), nowStr, author); err != nil {
+			return projects.Project{}, false, MapError(err, "project not found")
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return projects.Project{}, false, fmt.Errorf("projctx: commit website setup tx: %w", MapError(err, ""))
+	}
+	return updatedProj, keywordsIgnored, nil
+}
+
+func listCompetitorsSQLite(ctx context.Context, q sqlQuerier, projIDStr string) ([]projctx.Competitor, error) {
+	compRows, err := q.QueryContext(ctx, `
+		SELECT id, domain, name, notes, updated_at, updated_by
+		FROM project_competitors
+		WHERE project_id = ?
+		ORDER BY domain ASC
+	`, projIDStr)
+	if err != nil {
+		return nil, fmt.Errorf("projctx: list competitors: %w", MapError(err, ""))
+	}
+	defer func() { _ = compRows.Close() }()
+
+	competitors := make([]projctx.Competitor, 0)
+	for compRows.Next() {
+		var (
+			idStr      string
+			dom        string
+			name       sql.NullString
+			notes      sql.NullString
+			updatedStr string
+			updatedBy  string
+		)
+		if err := compRows.Scan(&idStr, &dom, &name, &notes, &updatedStr, &updatedBy); err != nil {
+			return nil, fmt.Errorf("projctx: scan competitor: %w", MapError(err, ""))
+		}
+		id, err := uuid.Parse(idStr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: parse competitor id %q: %v", domain.ErrDatabase, idStr, err)
+		}
+		updatedAt, err := ParseTime(updatedStr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: parse competitor updated_at: %v", domain.ErrDatabase, err)
+		}
+		competitors = append(competitors, projctx.Competitor{
+			ID:        id,
+			Domain:    dom,
+			Name:      nullStringPtr(name),
+			Notes:     nullStringPtr(notes),
+			UpdatedAt: updatedAt,
+			UpdatedBy: updatedBy,
+		})
+	}
+	if err := compRows.Err(); err != nil {
+		return nil, fmt.Errorf("projctx: iterate competitors: %w", MapError(err, ""))
+	}
+	return competitors, nil
+}
+
+func insertWebsiteSetupCompetitorsSQLite(
+	ctx context.Context,
+	tx *sql.Tx,
+	projectID uuid.UUID,
+	competitors []projctx.CompetitorInput,
+	author string,
+	nowStr string,
+) error {
+	projIDStr := projectID.String()
+	values := make([]string, 0, len(competitors))
+	args := make([]any, 0, len(competitors)*7+1)
+	for _, c := range competitors {
+		values = append(values, "(?, ?, ?, ?, ?, ?, ?)")
+		args = append(args,
+			uuid.NewString(),
+			projIDStr,
+			domain.SanitizeNUL(c.Domain),
+			sanitizeNullableString(c.Name),
+			sanitizeNullableString(c.Notes),
+			nowStr,
+			author,
+		)
+	}
+	args = append(args, projIDStr)
+
+	query := `
+		WITH candidate_competitors(id, project_id, domain, name, notes, updated_at, updated_by) AS (
+			VALUES ` + strings.Join(values, ", ") + `
+		)
+		INSERT INTO project_competitors (
+			id, project_id, domain, name, notes, updated_at, updated_by
+		)
+		SELECT id, project_id, domain, name, notes, updated_at, updated_by
+		FROM candidate_competitors
+		WHERE NOT EXISTS (
+			SELECT 1 FROM project_competitors WHERE project_id = ?
+		)
+		ON CONFLICT (project_id, domain) DO NOTHING
+	`
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+		return MapError(err, "project not found")
+	}
+	return nil
+}
+
 func updateOnboardingProjectSQLite(
 	ctx context.Context,
 	tx *sql.Tx,

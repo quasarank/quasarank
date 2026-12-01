@@ -48,6 +48,39 @@ var (
 
 	// ErrDatabase indicates a persistence or database driver failure.
 	ErrDatabase = errors.New("domain: database error")
+
+	// ErrBudgetExceeded indicates a paid external call exceeds single-call, daily, or per-invocation USD budget limits.
+	ErrBudgetExceeded = errors.New("domain: budget exceeded")
+
+	// ErrEstimateOnly indicates a dry-run --estimate-only short-circuit completed with zero egress and zero ledger writes.
+	ErrEstimateOnly = errors.New("domain: estimate only")
+
+	// ErrExternalNotConfigured indicates required external commercial provider or LLM credentials are missing or partially configured.
+	ErrExternalNotConfigured = errors.New("domain: external provider not configured")
+
+	// ErrExternalAuth indicates an external data or LLM provider rejected authentication or authorization (HTTP 401/403).
+	ErrExternalAuth = errors.New("domain: external authentication failed")
+
+	// ErrExternalBalance indicates an external commercial provider account or prepaid proxy balance is depleted (HTTP 402).
+	ErrExternalBalance = errors.New("domain: external balance depleted")
+
+	// ErrExternalRateLimited indicates an external data or LLM provider rejected a request due to rate limits (HTTP 429).
+	ErrExternalRateLimited = errors.New("domain: external rate limit exceeded")
+
+	// ErrExternalUnavailable indicates an external data or LLM provider failed with 5xx, timeout, or network failure.
+	ErrExternalUnavailable = errors.New("domain: external provider unavailable")
+
+	// ErrExternalUnsupportedEndpoint indicates the configured external provider route does not support the requested endpoint.
+	ErrExternalUnsupportedEndpoint = errors.New("domain: external endpoint unsupported")
+
+	// ErrInvalidModelName indicates a pre-call model catalog validation rejected an unknown AI engine or model_name.
+	ErrInvalidModelName = errors.New("domain: invalid model name")
+
+	// ErrUnknownLocation indicates a requested sub-country local research location was not found in the location catalog.
+	ErrUnknownLocation = errors.New("domain: unknown location")
+
+	// ErrTagInUse indicates a saved keyword tag cannot be deleted while it is still assigned to saved keywords.
+	ErrTagInUse = errors.New("domain: tag in use")
 )
 
 // ErrorStatusAndCode maps a domain sentinel error (including wrapped errors) to its
@@ -68,6 +101,28 @@ func ErrorStatusAndCode(err error) (status int, code string) {
 		return http.StatusConflict, "STEP_RETRIES_EXHAUSTED"
 	case errors.Is(err, ErrPaidStepUncertain):
 		return http.StatusConflict, "PAID_STEP_UNCERTAIN"
+	case errors.Is(err, ErrBudgetExceeded):
+		return http.StatusPaymentRequired, "BUDGET_EXCEEDED"
+	case errors.Is(err, ErrEstimateOnly):
+		return http.StatusOK, "ESTIMATE_ONLY"
+	case errors.Is(err, ErrExternalNotConfigured):
+		return http.StatusPreconditionFailed, "EXTERNAL_NOT_CONFIGURED"
+	case errors.Is(err, ErrExternalAuth):
+		return http.StatusBadGateway, "EXTERNAL_AUTH_FAILED"
+	case errors.Is(err, ErrExternalBalance):
+		return http.StatusPaymentRequired, "EXTERNAL_BALANCE_DEPLETED"
+	case errors.Is(err, ErrExternalRateLimited):
+		return http.StatusTooManyRequests, "RATE_LIMITED"
+	case errors.Is(err, ErrExternalUnavailable):
+		return http.StatusServiceUnavailable, "UPSTREAM_UNAVAILABLE"
+	case errors.Is(err, ErrExternalUnsupportedEndpoint):
+		return http.StatusNotImplemented, "ENDPOINT_UNSUPPORTED"
+	case errors.Is(err, ErrInvalidModelName):
+		return http.StatusBadRequest, "INVALID_MODEL_NAME"
+	case errors.Is(err, ErrUnknownLocation):
+		return http.StatusBadRequest, "UNKNOWN_LOCATION"
+	case errors.Is(err, ErrTagInUse):
+		return http.StatusConflict, "TAG_IN_USE"
 	default:
 		return http.StatusInternalServerError, "INTERNAL_ERROR"
 	}
@@ -85,6 +140,17 @@ var userMessageSentinels = []struct {
 	{ErrBlockedTarget, "target blocked"},
 	{ErrStepRetriesExhausted, "step retries exhausted"},
 	{ErrPaidStepUncertain, "paid step state uncertain"},
+	{ErrBudgetExceeded, "budget exceeded"},
+	{ErrEstimateOnly, "estimate only"},
+	{ErrExternalNotConfigured, "external provider not configured"},
+	{ErrExternalAuth, "external authentication failed"},
+	{ErrExternalBalance, "external balance depleted"},
+	{ErrExternalRateLimited, "external rate limit exceeded"},
+	{ErrExternalUnavailable, "external provider unavailable"},
+	{ErrExternalUnsupportedEndpoint, "external endpoint unsupported"},
+	{ErrInvalidModelName, "invalid model name"},
+	{ErrUnknownLocation, "unknown location"},
+	{ErrTagInUse, "tag is in use"},
 }
 
 // UserMessage returns the caller-facing text of err with any leading domain
@@ -113,11 +179,24 @@ func UserMessage(err error) string {
 // CLIExitCode maps an error to its canonical process exit code for CLI commands.
 func CLIExitCode(err error) int {
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, ErrEstimateOnly):
 		return 0
-	case errors.Is(err, ErrValidation):
+	case errors.Is(err, ErrBudgetExceeded):
+		return 4
+	case errors.Is(err, ErrValidation),
+		errors.Is(err, ErrExternalNotConfigured),
+		errors.Is(err, ErrInvalidModelName),
+		errors.Is(err, ErrUnknownLocation):
 		return 2
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrConflict), errors.Is(err, ErrBlockedTarget):
+	case errors.Is(err, ErrNotFound),
+		errors.Is(err, ErrConflict),
+		errors.Is(err, ErrTagInUse),
+		errors.Is(err, ErrBlockedTarget),
+		errors.Is(err, ErrExternalAuth),
+		errors.Is(err, ErrExternalBalance),
+		errors.Is(err, ErrExternalRateLimited),
+		errors.Is(err, ErrExternalUnavailable),
+		errors.Is(err, ErrExternalUnsupportedEndpoint):
 		return 3
 	default:
 		return 1

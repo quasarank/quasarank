@@ -91,7 +91,7 @@ class RepoFilesTest(unittest.TestCase):
         for rel in MANIFESTS:
             data = json.loads((REPO / rel).read_text())
             self.assertEqual(data.get("license"), "MIT", rel)
-            self.assertEqual(data.get("version"), "0.1.0", rel)
+            self.assertEqual(data.get("version"), "0.1.1", rel)
 
     def test_ui_placeholder_script_writes_expected_files(self):
         with tempfile.TemporaryDirectory() as tmp:

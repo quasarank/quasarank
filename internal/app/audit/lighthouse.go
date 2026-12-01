@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
@@ -44,11 +46,8 @@ const (
 	DefaultPageSpeedEndpoint = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
 	// DefaultDataForSEOBaseURL is the direct DataForSEO API origin (overridable).
 	DefaultDataForSEOBaseURL = "https://api.dataforseo.com"
-	// DefaultTregBaseURL is the treg.to DataForSEO relay base (overridable); it drops the /v3 prefix.
-	DefaultTregBaseURL = "https://treg.to/call/dataforseo"
 
 	dataForSEOLighthousePath = "/v3/on_page/lighthouse/live/json"
-	tregLighthousePath       = "/on_page/lighthouse/live/json"
 
 	lighthouseProviderLocalChrome = "local_chrome"
 	lighthouseProviderPageSpeed   = "pagespeed"
@@ -85,7 +84,7 @@ var (
 		"could not find chrome",
 	}
 
-	// lighthouseDiagnosticAuditKeys never count as failing issues (OpenSEO parity).
+	// lighthouseDiagnosticAuditKeys never count as failing issues.
 	lighthouseDiagnosticAuditKeys = map[string]struct{}{
 		"largest-contentful-paint-element": {},
 		"layout-shifts":                    {},
@@ -210,10 +209,13 @@ type LighthouseRunnerOptions struct {
 	LookupHostIPs  func(ctx context.Context, host string) ([]netip.Addr, error)
 	LookPath       func(string) (string, error)
 	RunLocalCLI    func(ctx context.Context, chromePath, lhPath, targetURL, strategy string) ([]byte, error)
-	// PageSpeedEndpoint, DataForSEOBaseURL, and TregBaseURL override the public defaults.
+	// PageSpeedEndpoint and DataForSEOBaseURL override the public defaults.
 	PageSpeedEndpoint string
 	DataForSEOBaseURL string
-	TregBaseURL       string
+	// PaidLighthouseFetcher optionally delegates tier-3 DataForSEO Lighthouse fetches
+	// through the budget-guarded external gateway. When nil, DefaultLighthouseRunner
+	// executes its standalone DataForSEO HTTP path unchanged.
+	PaidLighthouseFetcher func(ctx context.Context, projectID uuid.UUID, targetURL, strategy string) ([]byte, error)
 	// LoopbackOnly selects the hermetic loopback_only egress mode: when NetGuard is
 	// nil the default client admits only loopback targets, and the local_chrome tier
 	// is dropped because Chrome's network stack cannot be confined by netguard.
@@ -225,20 +227,20 @@ type LighthouseRunnerOptions struct {
 // DefaultLighthouseRunner executes Phase 3 template-sampled Lighthouse runs over the
 // local_chrome -> pagespeed -> dataforseo backend chain resolved from configuration.
 type DefaultLighthouseRunner struct {
-	repo          domain.AuditRepository
-	cache         *filecache.Store
-	netguard      *netguard.Client
-	cfgProvider   func() config.Config
-	allowLoopback bool
-	lookupHostIPs func(ctx context.Context, host string) ([]netip.Addr, error)
-	lookPath      func(string) (string, error)
-	runLocalCLI   func(ctx context.Context, chromePath, lhPath, targetURL, strategy string) ([]byte, error)
-	psiEndpoint   string
-	dfsBaseURL    string
-	tregBaseURL   string
-	loopbackOnly  bool
-	clock         func() time.Time
-	logger        *slog.Logger
+	repo                  domain.AuditRepository
+	cache                 *filecache.Store
+	netguard              *netguard.Client
+	cfgProvider           func() config.Config
+	allowLoopback         bool
+	lookupHostIPs         func(ctx context.Context, host string) ([]netip.Addr, error)
+	lookPath              func(string) (string, error)
+	runLocalCLI           func(ctx context.Context, chromePath, lhPath, targetURL, strategy string) ([]byte, error)
+	psiEndpoint           string
+	dfsBaseURL            string
+	paidLighthouseFetcher func(ctx context.Context, projectID uuid.UUID, targetURL, strategy string) ([]byte, error)
+	loopbackOnly          bool
+	clock                 func() time.Time
+	logger                *slog.Logger
 }
 
 var _ domain.LighthouseRunner = (*DefaultLighthouseRunner)(nil)
@@ -251,20 +253,20 @@ func NewLighthouseRunner(opts LighthouseRunnerOptions) *DefaultLighthouseRunner 
 		cfgProvider = func() config.Config { return staticCfg }
 	}
 	r := &DefaultLighthouseRunner{
-		repo:          opts.Repo,
-		cache:         opts.Cache,
-		netguard:      opts.NetGuard,
-		cfgProvider:   cfgProvider,
-		allowLoopback: opts.AllowLoopback,
-		lookupHostIPs: opts.LookupHostIPs,
-		lookPath:      opts.LookPath,
-		runLocalCLI:   opts.RunLocalCLI,
-		psiEndpoint:   strings.TrimSpace(opts.PageSpeedEndpoint),
-		dfsBaseURL:    strings.TrimRight(strings.TrimSpace(opts.DataForSEOBaseURL), "/"),
-		tregBaseURL:   strings.TrimRight(strings.TrimSpace(opts.TregBaseURL), "/"),
-		loopbackOnly:  opts.LoopbackOnly,
-		clock:         opts.Clock,
-		logger:        opts.Logger,
+		repo:                  opts.Repo,
+		cache:                 opts.Cache,
+		netguard:              opts.NetGuard,
+		cfgProvider:           cfgProvider,
+		allowLoopback:         opts.AllowLoopback,
+		lookupHostIPs:         opts.LookupHostIPs,
+		lookPath:              opts.LookPath,
+		runLocalCLI:           opts.RunLocalCLI,
+		psiEndpoint:           strings.TrimSpace(opts.PageSpeedEndpoint),
+		dfsBaseURL:            strings.TrimRight(strings.TrimSpace(opts.DataForSEOBaseURL), "/"),
+		paidLighthouseFetcher: opts.PaidLighthouseFetcher,
+		loopbackOnly:          opts.LoopbackOnly,
+		clock:                 opts.Clock,
+		logger:                opts.Logger,
 	}
 	if r.netguard == nil && r.loopbackOnly {
 		r.netguard = netguard.NewLoopbackOnly(
@@ -289,9 +291,6 @@ func NewLighthouseRunner(opts LighthouseRunnerOptions) *DefaultLighthouseRunner 
 	}
 	if r.dfsBaseURL == "" {
 		r.dfsBaseURL = DefaultDataForSEOBaseURL
-	}
-	if r.tregBaseURL == "" {
-		r.tregBaseURL = DefaultTregBaseURL
 	}
 	if r.clock == nil {
 		r.clock = time.Now
@@ -320,7 +319,7 @@ func (r *DefaultLighthouseRunner) resolveTiers(cfg config.Config) []lighthouseTi
 	if cfg.External.PageSpeed.APIKey != "" {
 		tiers = append(tiers, lighthouseTier{name: lighthouseProviderPageSpeed})
 	}
-	if (cfg.External.DataForSEO.Login != "" && cfg.External.DataForSEO.Password != "") || cfg.External.Treg.Token != "" {
+	if cfg.External.DataForSEO.Login != "" && cfg.External.DataForSEO.Password != "" {
 		tiers = append(tiers, lighthouseTier{name: lighthouseProviderDataForSEO})
 	}
 	return tiers
@@ -744,12 +743,11 @@ func (p *lighthousePhaseRun) runPageSpeed(ctx context.Context, targetURL, strate
 }
 
 func (p *lighthousePhaseRun) runDataForSEO(ctx context.Context, targetURL, strategy string) ([]byte, error) {
-	ext := p.cfg.External
-	direct := ext.DataForSEO.Login != "" && ext.DataForSEO.Password != ""
-	endpoint := p.r.tregBaseURL + tregLighthousePath
-	if direct {
-		endpoint = p.r.dfsBaseURL + dataForSEOLighthousePath
+	if p.r.paidLighthouseFetcher != nil {
+		return p.r.paidLighthouseFetcher(ctx, p.in.ProjectID, targetURL, strategy)
 	}
+	ext := p.cfg.External
+	endpoint := p.r.dfsBaseURL + dataForSEOLighthousePath
 	payload, err := json.Marshal([]map[string]any{{
 		"url":        targetURL,
 		"for_mobile": strategy == "mobile",
@@ -767,11 +765,7 @@ func (p *lighthousePhaseRun) runDataForSEO(ctx context.Context, targetURL, strat
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if direct {
-		req.SetBasicAuth(ext.DataForSEO.Login, ext.DataForSEO.Password)
-	} else {
-		req.Header.Set("X-Treg-Token", ext.Treg.Token)
-	}
+	req.SetBasicAuth(ext.DataForSEO.Login, ext.DataForSEO.Password)
 	resp, body, err := p.r.netguard.DoLimited(req)
 	if err != nil {
 		return nil, redactURLError(err)
@@ -858,12 +852,11 @@ func isLighthouseBackendUnavailable(provider string, err error) bool {
 }
 
 func lighthouseSecrets(cfg config.Config) []string {
-	out := make([]string, 0, 4)
+	out := make([]string, 0, 3)
 	for _, v := range []string{
 		cfg.External.PageSpeed.APIKey,
 		cfg.External.DataForSEO.Password,
 		cfg.External.DataForSEO.Login,
-		cfg.External.Treg.Token,
 	} {
 		if v != "" {
 			out = append(out, v)

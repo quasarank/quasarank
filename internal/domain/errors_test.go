@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/quasarank/quasarank/internal/domain"
@@ -60,6 +61,10 @@ func TestDomainUserMessage(t *testing.T) {
 		{"bare retries exhausted", domain.ErrStepRetriesExhausted, "step retries exhausted"},
 		{"bare paid step uncertain", domain.ErrPaidStepUncertain, "paid step state uncertain"},
 		{"wrapped not found detail", fmt.Errorf("%w: project not found", domain.ErrNotFound), "project not found"},
+		{"bare unknown location", domain.ErrUnknownLocation, "unknown location"},
+		{"bare tag in use", domain.ErrTagInUse, "tag is in use"},
+		{"wrapped unknown location detail", fmt.Errorf("%w: Austin, TX is not a supported location", domain.ErrUnknownLocation), "Austin, TX is not a supported location"},
+		{"wrapped tag in use detail", fmt.Errorf("%w: tag is assigned to 3 saved keyword(s)", domain.ErrTagInUse), "tag is assigned to 3 saved keyword(s)"},
 		{"detail is trimmed", fmt.Errorf("%w:   spaced detail  ", domain.ErrConflict), "spaced detail"},
 		{"non-sentinel passes through trimmed", errors.New("  plain message  "), "plain message"},
 	}
@@ -67,6 +72,63 @@ func TestDomainUserMessage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := domain.UserMessage(tc.err); got != tc.want {
 				t.Fatalf("UserMessage(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestErrorStatusAndCode_ExternalAndBudgetSentinels(t *testing.T) {
+	cases := []struct {
+		name     string
+		sentinel error
+		status   int
+		code     string
+		exitCode int
+	}{
+		{"budget_exceeded", domain.ErrBudgetExceeded, 402, "BUDGET_EXCEEDED", 4},
+		{"estimate_only", domain.ErrEstimateOnly, 200, "ESTIMATE_ONLY", 0},
+		{"external_not_configured", domain.ErrExternalNotConfigured, 412, "EXTERNAL_NOT_CONFIGURED", 2},
+		{"external_auth", domain.ErrExternalAuth, 502, "EXTERNAL_AUTH_FAILED", 3},
+		{"external_balance", domain.ErrExternalBalance, 402, "EXTERNAL_BALANCE_DEPLETED", 3},
+		{"external_rate_limited", domain.ErrExternalRateLimited, 429, "RATE_LIMITED", 3},
+		{"external_unavailable", domain.ErrExternalUnavailable, 503, "UPSTREAM_UNAVAILABLE", 3},
+		{"external_unsupported_endpoint", domain.ErrExternalUnsupportedEndpoint, 501, "ENDPOINT_UNSUPPORTED", 3},
+		{"invalid_model_name", domain.ErrInvalidModelName, 400, "INVALID_MODEL_NAME", 2},
+		{"unknown_location", domain.ErrUnknownLocation, 400, "UNKNOWN_LOCATION", 2},
+		{"tag_in_use", domain.ErrTagInUse, 409, "TAG_IN_USE", 3},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.sentinel == nil {
+				t.Fatal("sentinel must not be nil")
+			}
+			// Bare sentinel assertions.
+			gotStatus, gotCode := domain.ErrorStatusAndCode(tc.sentinel)
+			if gotStatus != tc.status || gotCode != tc.code {
+				t.Fatalf("bare ErrorStatusAndCode(%v) = (%d, %q), want (%d, %q)", tc.sentinel, gotStatus, gotCode, tc.status, tc.code)
+			}
+			if gotExit := domain.CLIExitCode(tc.sentinel); gotExit != tc.exitCode {
+				t.Fatalf("bare CLIExitCode(%v) = %d, want %d", tc.sentinel, gotExit, tc.exitCode)
+			}
+			bareMsg := domain.UserMessage(tc.sentinel)
+			if bareMsg == "" || strings.HasPrefix(bareMsg, "domain:") {
+				t.Fatalf("bare UserMessage(%v) = %q, want non-empty string without \"domain:\" prefix", tc.sentinel, bareMsg)
+			}
+
+			// Wrapped with %w assertions.
+			wrapped := fmt.Errorf("%w: specific detail for %s", tc.sentinel, tc.name)
+			gotStatus, gotCode = domain.ErrorStatusAndCode(wrapped)
+			if gotStatus != tc.status || gotCode != tc.code {
+				t.Fatalf("wrapped ErrorStatusAndCode(%v) = (%d, %q), want (%d, %q)", wrapped, gotStatus, gotCode, tc.status, tc.code)
+			}
+			if gotExit := domain.CLIExitCode(wrapped); gotExit != tc.exitCode {
+				t.Fatalf("wrapped CLIExitCode(%v) = %d, want %d", wrapped, gotExit, tc.exitCode)
+			}
+			wrappedMsg := domain.UserMessage(wrapped)
+			wantDetail := "specific detail for " + tc.name
+			if wrappedMsg != wantDetail {
+				t.Fatalf("wrapped UserMessage(%v) = %q, want %q", wrapped, wrappedMsg, wantDetail)
 			}
 		})
 	}

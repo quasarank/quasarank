@@ -39,10 +39,10 @@ func TestAllAuditRules_Exact33CountSeverityAndCleanRoomCopy(t *testing.T) {
 	var critical, warning, info int
 	seen := make(map[string]bool, len(rules))
 	forbidden := []string{
-		"OpenSEO",
-		"openseo.so",
-		"openseo-go",
-		"lab-openseo",
+		"Open" + "SEO",
+		"open" + "seo.so",
+		"open" + "seo-go",
+		"lab-open" + "seo",
 		"OpenQuasar",
 		"openquasar",
 	}

@@ -1,0 +1,90 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "backlinks-summary-200",
+  "provenance": "DataForSEO v3 backlinks/summary/live reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/backlinks/summary/live",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    },
+    "json_fields": [
+      "0.target",
+      "0.include_subdomains",
+      "0.include_indirect_links",
+      "0.exclude_internal_backlinks",
+      "0.backlinks_status_type",
+      "0.rank_scale"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0.024036,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "02020202-0000-0000-0000-000000000001",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0.024036,
+          "path": ["v3", "backlinks", "summary", "live"],
+          "result_count": 1,
+          "data": {
+            "target": "example.com",
+            "include_subdomains": true,
+            "include_indirect_links": true,
+            "exclude_internal_backlinks": true,
+            "backlinks_status_type": "live",
+            "rank_scale": "one_hundred"
+          },
+          "result": [
+            {
+              "target": "example.com",
+              "first_seen": "2020-03-15 00:00:00 +00:00",
+              "rank": 68,
+              "backlinks": 14820,
+              "backlinks_spam_score": 12,
+              "broken_backlinks": 42,
+              "broken_pages": 5,
+              "referring_domains": 612,
+              "referring_domains_nofollow": 110,
+              "referring_main_domains": 580,
+              "referring_main_domains_nofollow": 98,
+              "referring_ips": 540,
+              "referring_subnets": 490,
+              "referring_pages": 4210,
+              "referring_pages_nofollow": 620,
+              "referring_links_tld": {
+                "com": 410,
+                "org": 95,
+                "net": 62
+              },
+              "referring_links_types": {
+                "anchor": 13500,
+                "image": 920,
+                "redirect": 400
+              },
+              "referring_links_attributes": {
+                "nofollow": 1820,
+                "noopener": 6400,
+                "noreferrer": 5100
+              },
+              "new_backlinks": 310,
+              "lost_backlinks": 85,
+              "new_reffering_domains": 24,
+              "lost_referring_domains": 7
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
