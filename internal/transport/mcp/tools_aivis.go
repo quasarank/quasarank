@@ -1014,7 +1014,7 @@ func generateAIVisPromptsTool(deps AIVisToolDeps) ToolDefinition {
 	return ToolDefinition{
 		Name:  "generate_ai_visibility_prompts",
 		Title: "Generate AI visibility prompts",
-		Description: "Generate up to 5 editable, neutral B2B buyer prompt suggestions for a topic from the project's saved context and competitors. " +
+		Description: "Generate up to 5 editable, neutral buyer prompt suggestions for a topic from the project's saved context and competitors. " +
 			"Saves nothing until you call save_ai_visibility_tracker.",
 		InputSchema: ObjectSchema(map[string]any{
 			"projectId": ProjectIDProperty(),
@@ -2382,7 +2382,7 @@ func explorePromptTool(deps AIVisToolDeps) ToolDefinition {
 	return ToolDefinition{
 		Name:  "explore_prompt",
 		Title: "Explore AI prompt",
-		Description: "Run a stateless side-by-side live comparison for one B2B buyer prompt across 1 to 4 AI models (chat_gpt, claude, gemini, perplexity) " +
+		Description: "Run a stateless side-by-side live comparison for one buyer prompt across 1 to 4 AI models (chat_gpt, claude, gemini, perplexity) " +
 			"with per-model fault isolation, optional brand mention highlighting, and a 7-day local cache. " +
 			"Defaults to models=['chat_gpt'] and webSearch=true; when webSearch is true and webSearchCountryCode is omitted, automatically resolves the project market country when supported by every requested model.",
 		InputSchema: ObjectSchema(map[string]any{
@@ -2570,7 +2570,7 @@ func researchAIVisPromptsTool(deps AIVisToolDeps) ToolDefinition {
 	return ToolDefinition{
 		Name:  "research_ai_visibility_prompts",
 		Title: "Research AI visibility prompts",
-		Description: "Discover relevant B2B buyer questions for a keyword via 2-stage 24-hour cached AI prompt research: " +
+		Description: "Discover relevant buyer questions for a keyword via 2-stage 24-hour cached AI prompt research: " +
 			"Stage 1 recalls candidate questions from LLM mentions and Stage 2 filters them against the project's business overview and collapses near-duplicate phrasings. " +
 			"Questions are ordered by relative demand; raw provider volume estimates are intentionally omitted.",
 		InputSchema: ObjectSchema(map[string]any{

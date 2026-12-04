@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,10 +21,19 @@ import (
 	"github.com/quasarank/quasarank/internal/app/audit"
 	"github.com/quasarank/quasarank/internal/app/backlinks"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/dashboard"
 	"github.com/quasarank/quasarank/internal/app/domainintel"
+	"github.com/quasarank/quasarank/internal/app/embeds"
+	"github.com/quasarank/quasarank/internal/app/ga4"
+	"github.com/quasarank/quasarank/internal/app/google"
+	"github.com/quasarank/quasarank/internal/app/gsc"
+	"github.com/quasarank/quasarank/internal/app/indexnow"
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/app/keywords"
+	"github.com/quasarank/quasarank/internal/app/opportunities"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/app/rank"
+	"github.com/quasarank/quasarank/internal/app/reports"
 	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
@@ -84,12 +92,41 @@ type Options struct {
 	AIVisBrandLookup *aivis.BrandLookup
 	Backlinks        *backlinks.Service
 	DomainIntel      *domainintel.Service
+
+	// Google mounts the OAuth callback and the google/* project routes; nil leaves them unmounted.
+	Google *google.Service
+	// GSC mounts the gsc/* project routes; nil leaves them unmounted.
+	GSC *gsc.Service
+	// GA4 mounts the ga4/* project routes; nil leaves them unmounted.
+	GA4 *ga4.Service
+	// Opportunities mounts search-opportunities; nil leaves it unmounted.
+	Opportunities *opportunities.Service
+	// IndexNow mounts the indexnow/* project routes; nil leaves them unmounted.
+	IndexNow *indexnow.Service
+	// Rank mounts the rank/* project routes; nil leaves them unmounted.
+	Rank rank.Service
+	// Dashboard mounts the dashboard routes; nil leaves them unmounted.
+	Dashboard *dashboard.Service
+	// Reports mounts the reports routes and the sandboxed /r document routes; nil leaves
+	// them unmounted.
+	Reports *reports.Service
+	// ReportTemplates mounts the templates routes; nil leaves them unmounted.
+	ReportTemplates *reports.TemplateService
+	// Embeds mounts the embed management routes and the public token-scoped
+	// /e/{token} and /e/{token}/data routes; nil leaves them unmounted. When set,
+	// New reads the embedded widget index.html once and fails fast if it has no
+	// <script type="module"> tag (A50-9).
+	Embeds *embeds.Service
+	// widgetFS replaces ui.WidgetFS() for the embed widget template. It is set
+	// only by tests (export_test.go); nil means ui.WidgetFS().
+	widgetFS fs.FS
+	// ListenAddr is the bound host:port, the OAuth redirect_uri fallback when a
+	// request Host has no port. Serve replaces it with the listener address.
+	ListenAddr string
 }
 
 // Server hosts the local loopback HTTP API, SSE event stream, report widgets, and embedded SPA.
 type Server struct {
-	host              string
-	port              int
 	version           string
 	heartbeatInterval time.Duration
 	writeTimeout      time.Duration
@@ -123,6 +160,24 @@ type Server struct {
 	domainIntel      *domainintel.Service
 	externalSecrets  []string
 
+	google            *google.Service
+	gsc               *gsc.Service
+	ga4               *ga4.Service
+	opportunities     *opportunities.Service
+	indexNow          *indexnow.Service
+	rank              rank.Service
+	dashboard         *dashboard.Service
+	reports           *reports.Service
+	reportTemplates   *reports.TemplateService
+	embeds            *embeds.Service
+	embedRenderer     *embeds.Renderer
+	oauthCallbackPort int
+	// listenAddr holds the bound host:port (Options.ListenAddr, then the Serve listener).
+	listenAddr atomic.Pointer[string]
+	// dedicatedCallback is the running use_dedicated_callback listener, if any.
+	dedicatedMu       sync.Mutex
+	dedicatedCallback *GoogleCallbackListener
+
 	closing   chan struct{}
 	closeOnce sync.Once
 	// mcpClosed is closed once every MCP session has closed; nil when /mcp is unmounted.
@@ -134,10 +189,6 @@ type Server struct {
 
 // New constructs a configured local HTTP server chassis.
 func New(opts Options) (*Server, error) {
-	host := strings.TrimSpace(opts.Config.Server.Host)
-	if host == "" {
-		host = config.DefaultHost
-	}
 	port := opts.Config.Server.Port
 	if port < 0 || port > 65535 {
 		return nil, fmt.Errorf("httpserver: invalid port %d", port)
@@ -169,9 +220,17 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("httpserver: read embedded index.html: %w", err)
 	}
 
+	// The embed renderer is built once, and only when embeds are mounted, so a
+	// widget template without <script type="module"> fails fast here (A50-9).
+	var embedRenderer *embeds.Renderer
+	if opts.Embeds != nil {
+		embedRenderer, err = newEmbedRenderer(opts.widgetFS)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	s := &Server{
-		host:              host,
-		port:              port,
 		version:           opts.Version,
 		heartbeatInterval: heartbeat,
 		writeTimeout:      writeTimeout,
@@ -200,12 +259,27 @@ func New(opts Options) (*Server, error) {
 		backlinks:         opts.Backlinks,
 		domainIntel:       opts.DomainIntel,
 		externalSecrets:   collectExternalSecrets(opts.Config),
+		google:            opts.Google,
+		gsc:               opts.GSC,
+		ga4:               opts.GA4,
+		opportunities:     opts.Opportunities,
+		indexNow:          opts.IndexNow,
+		rank:              opts.Rank,
+		dashboard:         opts.Dashboard,
+		reports:           opts.Reports,
+		reportTemplates:   opts.ReportTemplates,
+		embeds:            opts.Embeds,
+		embedRenderer:     embedRenderer,
+		oauthCallbackPort: opts.Config.Server.OAuthCallbackPort,
 		closing:           make(chan struct{}),
 		distFS:            distFS,
 		indexHTML:         indexHTML,
 	}
 	if opts.Registry != nil {
 		s.registry.Store(opts.Registry)
+	}
+	if addr := strings.TrimSpace(opts.ListenAddr); addr != "" {
+		s.listenAddr.Store(&addr)
 	}
 	if opts.MCP != nil {
 		if opts.MCP.Registry == nil {
@@ -227,17 +301,6 @@ func (s *Server) BootstrapToken() string {
 	return s.auth.Token()
 }
 
-// HeartbeatInterval returns the configured SSE heartbeat interval.
-func (s *Server) HeartbeatInterval() time.Duration {
-	return s.heartbeatInterval
-}
-
-// SwapRegistry atomically replaces the active provider registry served by /api/v1/health
-// and runtime capability consumers without restarting the HTTP server.
-func (s *Server) SwapRegistry(reg *provider.Registry) {
-	s.registry.Store(reg)
-}
-
 // CurrentRegistry returns the currently active provider registry.
 func (s *Server) CurrentRegistry() *provider.Registry {
 	return s.registry.Load()
@@ -248,6 +311,10 @@ func (s *Server) CurrentRegistry() *provider.Registry {
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if ln == nil {
 		return errors.New("httpserver: listener must not be nil")
+	}
+	if addr := ln.Addr(); addr != nil {
+		bound := addr.String()
+		s.listenAddr.Store(&bound)
 	}
 
 	srv := &http.Server{
@@ -293,16 +360,6 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// Start binds Host:Port and delegates to Serve.
-func (s *Server) Start(ctx context.Context) error {
-	addr := net.JoinHostPort(s.host, strconv.Itoa(s.port))
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("httpserver: listen %s: %w", addr, err)
-	}
-	return s.Serve(ctx, ln)
-}
-
 // signalClosing closes s.closing and the broker, starts closing every MCP session in the
 // background, and returns the channel that reports when those sessions have closed (nil when
 // /mcp is unmounted). It never blocks.
@@ -324,7 +381,8 @@ func (s *Server) handleDomainError(w http.ResponseWriter, r *http.Request, err e
 	if status >= http.StatusInternalServerError && s.logger != nil {
 		s.logger.ErrorContext(r.Context(), "http handler error",
 			slog.String("method", r.Method),
-			slog.String("path", r.URL.Path),
+			// The path is redacted so no route can log a capability token (W50 ruling 9).
+			slog.String("path", redactedRequestPath(r)),
 			slog.String("err", err.Error()),
 		)
 	}
@@ -347,6 +405,14 @@ func (s *Server) buildRouter() http.Handler {
 
 	r.Get("/api/v1/health", s.handleHealth)
 	r.Post("/api/v1/auth/exchange", s.handleAuthExchange)
+
+	// The Google OAuth callback is session-exempt: Google's top-level redirect carries no
+	// SameSite=Strict lab_session cookie, so the single-use PKCE state authenticates it.
+	// hostGuard and RequestLogger (path only, never the query) still run first. It is mounted
+	// for every method so the handler itself answers non-GET with 405 and Allow: GET.
+	if s.google != nil {
+		r.Handle(googleCallbackRoute, http.HandlerFunc(s.handleGoogleCallback))
+	}
 
 	sse := newSSEHandler(s.heartbeatInterval, s.closing, s.broker)
 	r.Group(func(authed chi.Router) {
@@ -493,7 +559,110 @@ func (s *Server) buildRouter() http.Handler {
 			authed.Post("/api/v1/projects/{projectId}/domain/serp-competitors", s.handleDomainSerpCompetitors)
 			authed.Post("/api/v1/projects/{projectId}/domain/suggested-keywords", s.handleDomainSuggestedKeywords)
 		}
+
+		if s.google != nil {
+			authed.Get("/api/v1/projects/{projectId}/google/status", s.handleGoogleStatus)
+			authed.Post("/api/v1/projects/{projectId}/google/oauth/start", s.handleGoogleOAuthStart)
+			authed.Delete("/api/v1/projects/{projectId}/google/{provider}", s.handleGoogleDisconnect)
+		}
+
+		if s.gsc != nil {
+			authed.Get("/api/v1/projects/{projectId}/gsc/sites", s.handleGSCSites)
+			authed.Put("/api/v1/projects/{projectId}/gsc/site", s.handleGSCBindSite)
+			authed.Post("/api/v1/projects/{projectId}/gsc/performance", s.handleGSCPerformance)
+			authed.Get("/api/v1/projects/{projectId}/gsc/overview", s.handleGSCOverview)
+			authed.Get("/api/v1/projects/{projectId}/gsc/table", s.handleGSCTable)
+			authed.Get("/api/v1/projects/{projectId}/gsc/changes", s.handleGSCChanges)
+			authed.Get("/api/v1/projects/{projectId}/gsc/detail", s.handleGSCDetail)
+			authed.Post("/api/v1/projects/{projectId}/gsc/inspect", s.handleGSCInspect)
+			authed.Get("/api/v1/projects/{projectId}/gsc/seeds", s.handleGSCSeeds)
+		}
+
+		if s.ga4 != nil {
+			authed.Get("/api/v1/projects/{projectId}/ga4/properties", s.handleGA4Properties)
+			authed.Put("/api/v1/projects/{projectId}/ga4/property", s.handleGA4BindProperty)
+			authed.Post("/api/v1/projects/{projectId}/ga4/reports/{kind}", s.handleGA4Report)
+		}
+
+		if s.opportunities != nil {
+			authed.Get("/api/v1/projects/{projectId}/search-opportunities", s.handleSearchOpportunities)
+		}
+
+		if s.indexNow != nil {
+			authed.Get("/api/v1/projects/{projectId}/indexnow", s.handleGetIndexNowKey)
+			authed.Post("/api/v1/projects/{projectId}/indexnow/key", s.handleEnsureIndexNowKey)
+			authed.Get("/api/v1/projects/{projectId}/indexnow/verify", s.handleVerifyIndexNow)
+			authed.Post("/api/v1/projects/{projectId}/indexnow/submit", s.handleSubmitIndexNow)
+		}
+
+		if s.rank != nil {
+			authed.Get("/api/v1/projects/{projectId}/rank/configs", s.handleListRankConfigs)
+			authed.Post("/api/v1/projects/{projectId}/rank/configs", s.handleCreateRankConfig)
+			authed.Get("/api/v1/projects/{projectId}/rank/configs/{configId}", s.handleGetRankConfig)
+			authed.Patch("/api/v1/projects/{projectId}/rank/configs/{configId}", s.handlePatchRankConfig)
+			authed.Delete("/api/v1/projects/{projectId}/rank/configs/{configId}", s.handleDeleteRankConfig)
+			authed.Get("/api/v1/projects/{projectId}/rank/configs/{configId}/keywords", s.handleListRankKeywords)
+			authed.Post("/api/v1/projects/{projectId}/rank/configs/{configId}/keywords", s.handleAddRankKeywords)
+			authed.Delete("/api/v1/projects/{projectId}/rank/configs/{configId}/keywords", s.handleRemoveRankKeywords)
+			authed.Patch("/api/v1/projects/{projectId}/rank/configs/{configId}/keywords/pin", s.handlePinRankKeywords)
+			authed.Post("/api/v1/projects/{projectId}/rank/configs/{configId}/refresh-metrics", s.handleRefreshRankMetrics)
+			authed.Post("/api/v1/projects/{projectId}/rank/configs/{configId}/estimate", s.handleEstimateRankCheck)
+			authed.Post("/api/v1/projects/{projectId}/rank/configs/{configId}/runs", s.handleTriggerRankRun)
+			authed.Get("/api/v1/projects/{projectId}/rank/configs/{configId}/runs", s.handleListRankRuns)
+			authed.Get("/api/v1/projects/{projectId}/rank/configs/{configId}/results", s.handleGetRankResults)
+			authed.Get("/api/v1/projects/{projectId}/rank/configs/{configId}/trend", s.handleGetRankTrend)
+			authed.Get("/api/v1/projects/{projectId}/rank/configs/{configId}/matrix", s.handleGetRankMatrix)
+			authed.Get("/api/v1/projects/{projectId}/rank/configs/{configId}/keywords/{keywordId}/history", s.handleGetRankKeywordHistory)
+		}
+
+		if s.dashboard != nil {
+			authed.Get("/api/v1/projects/{projectId}/dashboard", s.handleGetDashboard)
+			authed.Post("/api/v1/projects/{projectId}/dashboard/refresh", s.handleRefreshDashboard)
+		}
+
+		if s.reports != nil {
+			authed.Get("/api/v1/projects/{projectId}/reports", s.handleListReports)
+			authed.Post("/api/v1/projects/{projectId}/reports", s.handleSaveReport)
+			authed.Get("/api/v1/projects/{projectId}/reports/{reportId}", s.handleGetReport)
+			authed.Put("/api/v1/projects/{projectId}/reports/{reportId}", s.handlePutReport)
+			authed.Delete("/api/v1/projects/{projectId}/reports/{reportId}", s.handleDeleteReport)
+			authed.Post("/api/v1/projects/{projectId}/reports/{reportId}/share", s.handleShareReport)
+			authed.Delete("/api/v1/projects/{projectId}/reports/{reportId}/share", s.handleUnshareReport)
+			// Session-authenticated sandboxed report document (spec 4.2 and 6.1).
+			authed.Get("/r/{reportId}", s.handleReportDocument)
+			authed.Head("/r/{reportId}", s.handleReportDocument)
+		}
+
+		if s.reportTemplates != nil {
+			authed.Get("/api/v1/projects/{projectId}/templates", s.handleListReportTemplates)
+			authed.Post("/api/v1/projects/{projectId}/templates", s.handleSaveReportTemplate)
+			authed.Put("/api/v1/projects/{projectId}/templates/{templateId}", s.handlePutReportTemplate)
+			authed.Delete("/api/v1/projects/{projectId}/templates/{templateId}", s.handleDeleteReportTemplate)
+		}
+
+		if s.embeds != nil {
+			authed.Get("/api/v1/projects/{projectId}/embeds", s.handleListEmbeds)
+			authed.Post("/api/v1/projects/{projectId}/embeds", s.handleCreateEmbed)
+			authed.Post("/api/v1/projects/{projectId}/embeds/{embedId}/revoke", s.handleRevokeEmbed)
+			authed.Delete("/api/v1/projects/{projectId}/embeds/{embedId}", s.handleRevokeEmbed)
+		}
 	})
+
+	// Public token-scoped read-only embeds (spec 5.2 B.1). r.Handle serves every
+	// method, so chi never answers 405 before the token-first uniform 404 gate.
+	// hostGuard (loopback Host only, no Origin check, see isEmbedRequest) and
+	// RequestLogger (which redacts the token) still run first.
+	if s.embeds != nil {
+		r.Handle("/e/{token}", http.HandlerFunc(s.handleEmbedPage))
+		r.Handle("/e/{token}/data", http.HandlerFunc(s.handleEmbedData))
+	}
+
+	// The local loopback share link is the only cookie-exempt report route. hostGuard and
+	// RequestLogger (which redacts the token) still run first.
+	if s.reports != nil {
+		r.Get("/r/share/{token}", s.handleSharedReportDocument)
+		r.Head("/r/share/{token}", s.handleSharedReportDocument)
+	}
 
 	// /mcp sits outside the RequireSession group: MCPAuthMiddleware accepts the bearer token or
 	// the session cookie. hostGuard and RequestLogger above still run first.
@@ -517,12 +686,22 @@ func (s *Server) buildRouter() http.Handler {
 // hostGuard applies DirectoryHostGuard to GET/HEAD of the exact, unescaped public
 // signatures directory path and the strict loopback HostOriginGuard to every other
 // request (all /api/* routes, report widgets, and the SPA).
+// When embeds are mounted, /e/{token} and /e/{token}/data get embedHostGuard
+// instead: loopback Host only, with no Origin check.
 func (s *Server) hostGuard(next http.Handler) http.Handler {
 	strict := HostOriginGuard(next)
 	directory := DirectoryHostGuard(s.webBotAuth)(next)
+	embed := embedHostGuard(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isSignaturesDirectoryRequest(r) {
 			directory.ServeHTTP(w, r)
+			return
+		}
+		// /e/{token} and /e/{token}/data (only when mounted): loopback Host is
+		// still enforced first (403), but the Origin check is skipped so the
+		// handler's token-first uniform 404 runs for every method and Origin.
+		if s.embeds != nil && isEmbedRequest(r) {
+			embed.ServeHTTP(w, r)
 			return
 		}
 		strict.ServeHTTP(w, r)

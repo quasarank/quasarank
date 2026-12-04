@@ -342,7 +342,7 @@ func TestCrawlerCredentials_AADEncryptionAndZeroSecretLeakage(t *testing.T) {
 			if !strings.HasPrefix(rr.payloadEnc, "enc:v1:") || strings.Contains(rr.payloadEnc, want) {
 				t.Fatalf("%s secret_payload_enc is not an enc:v1: ciphertext", rr.host)
 			}
-			if _, err := config.DecryptSecret(credTestMasterKey, rr.payloadEnc); err == nil {
+			if _, err := config.DecryptSecretWithAAD(credTestMasterKey, rr.payloadEnc, nil); err == nil {
 				t.Fatalf("%s secret_payload_enc decrypted with nil AAD; want AAD isolation failure", rr.host)
 			}
 			got, err := config.DecryptSecretWithAAD(credTestMasterKey, rr.payloadEnc, []byte(config.CrawlerAccessAAD))

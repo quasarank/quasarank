@@ -11,8 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/quasarank/quasarank/internal/app/backlinks"
+	"github.com/quasarank/quasarank/internal/app/embeds"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/app/reports"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/db"
@@ -40,7 +44,7 @@ func TestOpen_DefaultsToSQLiteInDataDir(t *testing.T) {
 	if bundle.Provider != config.DBProviderSQLite {
 		t.Fatalf("bundle.Provider = %q, want %q", bundle.Provider, config.DBProviderSQLite)
 	}
-	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.SpendLedger == nil || bundle.KeywordsRepo == nil || bundle.BacklinkSnapshots == nil || bundle.AIVisRepo == nil || bundle.Ping == nil || bundle.Close == nil {
+	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.SpendLedger == nil || bundle.KeywordsRepo == nil || bundle.BacklinkSnapshots == nil || bundle.AIVisRepo == nil || bundle.GoogleConnections == nil || bundle.IndexNowKeys == nil || bundle.Ping == nil || bundle.Close == nil {
 		t.Fatalf("bundle has nil field(s): %+v", bundle)
 	}
 	if err := bundle.Ping(ctx); err != nil {
@@ -112,7 +116,7 @@ func TestOpen_AutoSelectsPostgresFromDatabaseURL(t *testing.T) {
 	if bundle.Provider != config.DBProviderPostgres {
 		t.Fatalf("bundle.Provider = %q, want %q", bundle.Provider, config.DBProviderPostgres)
 	}
-	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.SpendLedger == nil || bundle.KeywordsRepo == nil || bundle.BacklinkSnapshots == nil || bundle.AIVisRepo == nil || bundle.Ping == nil || bundle.Close == nil {
+	if bundle.Projects == nil || bundle.Claims == nil || bundle.Context == nil || bundle.Jobs == nil || bundle.Audits == nil || bundle.SpendLedger == nil || bundle.KeywordsRepo == nil || bundle.BacklinkSnapshots == nil || bundle.AIVisRepo == nil || bundle.GoogleConnections == nil || bundle.IndexNowKeys == nil || bundle.Ping == nil || bundle.Close == nil {
 		t.Fatalf("bundle has nil field(s): %+v", bundle)
 	}
 	if err := bundle.Ping(ctx); err != nil {
@@ -400,5 +404,175 @@ func TestOpen_WiresBacklinkSnapshots(t *testing.T) {
 		}
 		t.Cleanup(bundle.Close)
 		assertRoundTrip(t, bundle)
+	})
+}
+
+func TestOpen_WiresGA4ConnectionsToGoogleStore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	assertShared := func(t *testing.T, bundle *db.Bundle) {
+		t.Helper()
+		if bundle.GA4Connections == nil {
+			t.Fatal("bundle.GA4Connections is nil")
+		}
+		if any(bundle.GA4Connections) != any(bundle.GoogleConnections) {
+			t.Fatalf("bundle.GA4Connections (%T) is not the GoogleConnections instance (%T)", bundle.GA4Connections, bundle.GoogleConnections)
+		}
+		dom := "ga4-wired.example.com"
+		proj, err := bundle.Projects.Create(ctx, projects.Project{
+			Name:            "Bundle GA4 " + bundle.Provider,
+			Domain:          &dom,
+			DefaultCountry:  projects.DefaultCountry,
+			LocationCode:    projects.DefaultLocationCode,
+			DefaultLanguage: projects.DefaultLanguage,
+		})
+		if err != nil {
+			t.Fatalf("create project: %v", err)
+		}
+		t.Cleanup(func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cleanCancel()
+			_ = bundle.Projects.Delete(cleanCtx, proj.ID)
+		})
+		got, err := bundle.GA4Connections.GetProjectDomain(ctx, proj.ID)
+		if err != nil {
+			t.Fatalf("GA4Connections.GetProjectDomain: %v", err)
+		}
+		if got == nil || *got != dom {
+			t.Fatalf("GA4Connections.GetProjectDomain = %v, want %s", got, dom)
+		}
+	}
+
+	t.Run("sqlite", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderSQLite
+		cfg.SQLitePath = testutil.NewTempSQLitePath(t)
+		cfg.DatabaseURL = ""
+
+		bundle, err := db.Open(ctx, cfg, 2)
+		if err != nil {
+			t.Fatalf("db.Open sqlite: %v", err)
+		}
+		t.Cleanup(bundle.Close)
+		assertShared(t, bundle)
+	})
+
+	t.Run("postgres", func(t *testing.T) {
+		dsn := testutil.LoadTestDatabaseURL(t)
+		postgres.AcquireTestDBLock(t, dsn)
+
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderPostgres
+		cfg.DatabaseURL = dsn
+
+		bundle, err := db.Open(ctx, cfg, 4)
+		if err != nil {
+			t.Fatalf("db.Open postgres: %v", err)
+		}
+		t.Cleanup(bundle.Close)
+		assertShared(t, bundle)
+	})
+}
+
+func TestOpen_WiresReportRepositories(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	assertWired := func(t *testing.T, bundle *db.Bundle) {
+		t.Helper()
+		if bundle.Reports == nil || bundle.ReportTemplates == nil {
+			t.Fatalf("bundle report repositories not wired: Reports=%v ReportTemplates=%v", bundle.Reports, bundle.ReportTemplates)
+		}
+		dom := "reports-wired.example.com"
+		proj, err := bundle.Projects.Create(ctx, projects.Project{
+			Name:            "Bundle Reports " + bundle.Provider,
+			Domain:          &dom,
+			DefaultCountry:  projects.DefaultCountry,
+			LocationCode:    projects.DefaultLocationCode,
+			DefaultLanguage: projects.DefaultLanguage,
+		})
+		if err != nil {
+			t.Fatalf("create project: %v", err)
+		}
+		t.Cleanup(func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cleanCancel()
+			_ = bundle.Projects.Delete(cleanCtx, proj.ID)
+		})
+
+		templates, err := bundle.ReportTemplates.ListVisible(ctx, proj.ID)
+		if err != nil || len(templates) != 3 {
+			t.Fatalf("ReportTemplates.ListVisible = %d, %v; want the 3 built-ins", len(templates), err)
+		}
+		html := "<html><body>wired</body></html>"
+		at := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+		meta, err := bundle.Reports.Insert(ctx, reports.ReportRecord{
+			ReportMetadata: reports.ReportMetadata{
+				ID:        uuid.New(),
+				ProjectID: proj.ID,
+				Title:     "Wired",
+				SizeBytes: len(html),
+				CreatedBy: reports.CreatedByUser,
+				CreatedAt: at,
+				UpdatedAt: at,
+			},
+			HTML: html,
+		})
+		if err != nil {
+			t.Fatalf("Reports.Insert: %v", err)
+		}
+		listed, err := bundle.Reports.List(ctx, proj.ID, 10, 0)
+		if err != nil || len(listed) != 1 || listed[0].ID != meta.ID {
+			t.Fatalf("Reports.List = %+v, %v; want the inserted report", listed, err)
+		}
+
+		if bundle.Embeds == nil {
+			t.Fatal("bundle embed repository not wired")
+		}
+		embedHash := strings.Repeat("ab", 32)
+		emb, err := bundle.Embeds.Insert(ctx, embeds.Embed{
+			ID: uuid.New(), ProjectID: proj.ID, WidgetType: embeds.WidgetRankOverview, Title: "Wired", CreatedAt: at,
+		}, embedHash)
+		if err != nil {
+			t.Fatalf("Embeds.Insert: %v", err)
+		}
+		if got, err := bundle.Embeds.GetActiveByTokenHash(ctx, embedHash); err != nil || got.ID != emb.ID {
+			t.Fatalf("Embeds.GetActiveByTokenHash = %+v, %v; want the inserted embed", got, err)
+		}
+	}
+
+	t.Run("sqlite", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderSQLite
+		cfg.SQLitePath = testutil.NewTempSQLitePath(t)
+		cfg.DatabaseURL = ""
+
+		bundle, err := db.Open(ctx, cfg, 2)
+		if err != nil {
+			t.Fatalf("db.Open sqlite: %v", err)
+		}
+		t.Cleanup(bundle.Close)
+		assertWired(t, bundle)
+	})
+
+	t.Run("postgres", func(t *testing.T) {
+		dsn := testutil.LoadTestDatabaseURL(t)
+		postgres.AcquireTestDBLock(t, dsn)
+
+		cfg := config.DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.DBProvider = config.DBProviderPostgres
+		cfg.DatabaseURL = dsn
+
+		bundle, err := db.Open(ctx, cfg, 4)
+		if err != nil {
+			t.Fatalf("db.Open postgres: %v", err)
+		}
+		t.Cleanup(bundle.Close)
+		assertWired(t, bundle)
 	})
 }

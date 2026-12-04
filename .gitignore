@@ -4,6 +4,7 @@
 !.env.example
 bin/
 tmp/
+/node_modules/
 web/node_modules/
 internal/ui/dist/assets/
 *.pem

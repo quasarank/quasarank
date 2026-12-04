@@ -62,7 +62,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: SavedKeywordsSortColumn; label: strin
   { value: 'fetched_at', label: 'Fetched At' },
 ];
 
-export interface SavedKeywordsTabProps {
+interface SavedKeywordsTabProps {
   projectId: string;
   isAuthenticated: boolean;
   onInspectSerp: (target: SerpDrawerTarget) => void;
@@ -1339,7 +1339,7 @@ export function SavedKeywordsTab({
                     setImportText(event.target.value);
                     setImportEstimate(null);
                   }}
-                  placeholder={'b2b crm software\nworkflow automation'}
+                  placeholder={'crm software\nworkflow automation'}
                   className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 disabled:bg-slate-100"
                 />
               </div>

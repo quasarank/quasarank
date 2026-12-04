@@ -443,11 +443,6 @@ func AllMarkets() []MarketOption {
 	return out
 }
 
-// AllLanguages returns a defensive copy of all supported SERP language options.
-func AllLanguages() []LanguageOption {
-	return slices.Clone(serpLanguageOptions)
-}
-
 // IsSupportedLanguageCode reports whether code is in SERP_LANGUAGE_OPTIONS (case-sensitive).
 func IsSupportedLanguageCode(code string) bool {
 	_, ok := supportedLanguages[code]

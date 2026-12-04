@@ -60,7 +60,7 @@ function statusPillClass(statusCode: number | null, fetchClass: FetchClass): str
   return 'bg-emerald-50 text-emerald-700 ring-emerald-600/20';
 }
 
-export interface PagesTableProps {
+interface PagesTableProps {
   projectId: string;
   auditId: string;
   onSelectPage: (pageId: string) => void;

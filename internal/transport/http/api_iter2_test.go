@@ -764,7 +764,8 @@ func runRESTScrapeJobsSchedulesSSETest(t *testing.T, backend string) {
 	}
 
 	// 2. Open live SSE stream BEFORE creating/triggering schedule.
-	streamCtx, cancelStream := context.WithTimeout(context.Background(), 5*time.Second)
+	// Keep streamCtx (10s) well above setup + waitDeadline (4s) so waitDeadline always cancels cleanly before DeadlineExceeded.
+	streamCtx, cancelStream := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelStream()
 	sseClient := &http.Client{}
 	sseReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, baseURL+"/api/v1/events", nil)

@@ -91,16 +91,6 @@ func (s Status) IsTerminal() bool {
 	}
 }
 
-// IsActive reports whether s is a non-terminal active job state.
-func (s Status) IsActive() bool {
-	switch s {
-	case StatusQueued, StatusRunning, StatusSleeping, StatusFinalizing:
-		return true
-	default:
-		return false
-	}
-}
-
 // StepKind classifies an idempotent step recorded in public.job_steps.
 type StepKind string
 
@@ -330,32 +320,24 @@ type MaintenancePruneSummary struct {
 	ClaimsPruned       int `json:"claims_pruned"`
 }
 
-type retryClassError struct {
-	err       error
-	retryable bool
+type nonRetryableError struct {
+	err error
 }
 
-func (e *retryClassError) Error() string { return e.err.Error() }
-func (e *retryClassError) Unwrap() error { return e.err }
-
-// Retryable marks err as retryable up to jobs.max_attempts.
-func Retryable(err error) error {
-	if err == nil {
-		return nil
-	}
-	return &retryClassError{err: err, retryable: true}
-}
+func (e *nonRetryableError) Error() string { return e.err.Error() }
+func (e *nonRetryableError) Unwrap() error { return e.err }
 
 // NonRetryable marks err as a terminal failure that must not be retried.
 func NonRetryable(err error) error {
 	if err == nil {
 		return nil
 	}
-	return &retryClassError{err: err, retryable: false}
+	return &nonRetryableError{err: err}
 }
 
 // isRetryableError classifies handler errors. Paid-step safety sentinels are
-// always fail-closed non-retryable even if wrapped.
+// always fail-closed non-retryable even if wrapped; any other unclassified error
+// is retried up to jobs.max_attempts.
 func isRetryableError(err error) bool {
 	if err == nil {
 		return false
@@ -363,9 +345,9 @@ func isRetryableError(err error) bool {
 	if errors.Is(err, domain.ErrPaidStepUncertain) || errors.Is(err, domain.ErrStepRetriesExhausted) {
 		return false
 	}
-	var rce *retryClassError
-	if errors.As(err, &rce) {
-		return rce.retryable
+	var nre *nonRetryableError
+	if errors.As(err, &nre) {
+		return false
 	}
 	switch {
 	case errors.Is(err, domain.ErrValidation),

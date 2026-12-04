@@ -3,6 +3,7 @@ package projctx
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"unicode/utf8"
 
@@ -12,24 +13,100 @@ import (
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
+// ReportTemplateLister lists the report templates visible to a project (built-ins
+// first, then project templates) as compact summaries for the project context.
+type ReportTemplateLister interface {
+	ListTemplateSummaries(ctx context.Context, projectID uuid.UUID) ([]ReportTemplateSummary, error)
+}
+
 // Service manages atomic Project Context shared memory and onboarding persistence.
 type Service struct {
 	store       Store
 	projectsSvc *projects.Service
+	templates   ReportTemplateLister
+	logger      *slog.Logger
+}
+
+// ServiceOption customizes a Service at construction time.
+type ServiceOption func(*Service)
+
+// WithReportTemplates injects the report template lister that populates
+// ProjectContext.ReportTemplates. Without it the field is an empty slice.
+func WithReportTemplates(lister ReportTemplateLister) ServiceOption {
+	return func(s *Service) {
+		s.templates = lister
+	}
+}
+
+// WithLogger sets the logger used for degraded, non-fatal conditions. The
+// default is slog.Default().
+func WithLogger(logger *slog.Logger) ServiceOption {
+	return func(s *Service) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
 }
 
 // NewService constructs a Project Context service backed by store and projectsSvc.
-func NewService(store Store, projectsSvc *projects.Service) *Service {
-	return &Service{
+func NewService(store Store, projectsSvc *projects.Service, opts ...ServiceOption) *Service {
+	s := &Service{
 		store:       store,
 		projectsSvc: projectsSvc,
+		logger:      slog.Default(),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+// templatesMode selects how withTemplates treats a lister failure.
+type templatesMode int
+
+const (
+	// templatesOnRead propagates a lister error (GetContext).
+	templatesOnRead templatesMode = iota
+	// templatesAfterWrite degrades a lister error to an empty list plus one
+	// warning, because the write has already committed (Update, SaveOnboarding).
+	templatesAfterWrite
+)
+
+// withTemplates is the single point where every ProjectContext returned by the
+// service gains its report templates. With no lister the field is an empty
+// non-nil slice, so the JSON is [] and never null. On the read path a lister
+// error propagates; after a committed write it is logged once (project id and
+// error only) and the committed context is returned with an empty list.
+func (s *Service) withTemplates(ctx context.Context, projectID uuid.UUID, c ProjectContext, mode templatesMode) (ProjectContext, error) {
+	c.ReportTemplates = []ReportTemplateSummary{}
+	if s.templates == nil {
+		return c, nil
+	}
+	summaries, err := s.templates.ListTemplateSummaries(ctx, projectID)
+	if err != nil {
+		if mode == templatesAfterWrite {
+			s.logger.WarnContext(ctx, "project context: report templates unavailable after committed write",
+				"project_id", projectID.String(), "error", err.Error())
+			return c, nil
+		}
+		return ProjectContext{}, fmt.Errorf("list report templates: %w", err)
+	}
+	if summaries != nil {
+		c.ReportTemplates = summaries
+	}
+	return c, nil
 }
 
 // GetContext returns the structured qualitative memory for an active project.
 // Archived or nonexistent projects fail with domain.ErrNotFound.
 func (s *Service) GetContext(ctx context.Context, projectID uuid.UUID) (ProjectContext, error) {
-	return s.store.GetContext(ctx, projectID)
+	c, err := s.store.GetContext(ctx, projectID)
+	if err != nil {
+		return c, err
+	}
+	return s.withTemplates(ctx, projectID, c, templatesOnRead)
 }
 
 // Update validates and applies an atomic batch of PatchOps to an active project.
@@ -42,9 +119,13 @@ func (s *Service) Update(ctx context.Context, projectID uuid.UUID, ops []PatchOp
 		return ProjectContext{}, validationError(fmt.Sprintf("updates must contain between 1 and %d operations", MaxUpdatesPerBatch))
 	}
 
-	return s.store.ApplyPatchBatch(ctx, projectID, author, func(state CurrentState) ([]ResolvedOp, error) {
+	c, err := s.store.ApplyPatchBatch(ctx, projectID, author, func(state CurrentState) ([]ResolvedOp, error) {
 		return ResolveUpdates(ops, state)
 	})
+	if err != nil {
+		return c, err
+	}
+	return s.withTemplates(ctx, projectID, c, templatesAfterWrite)
 }
 
 // SaveOnboarding atomically updates project identity/market settings and applies initial
@@ -120,7 +201,7 @@ func (s *Service) SaveOnboarding(
 		})
 	}
 
-	return s.store.SaveOnboarding(ctx, projectID, author, func(existing projects.Project, state CurrentState) (OnboardingProjectPatch, []ResolvedOp, error) {
+	updated, c, err := s.store.SaveOnboarding(ctx, projectID, author, func(existing projects.Project, state CurrentState) (OnboardingProjectPatch, []ResolvedOp, error) {
 		fallback := &projects.MarketDefaults{
 			Country:      existing.DefaultCountry,
 			LocationCode: existing.LocationCode,
@@ -156,4 +237,12 @@ func (s *Service) SaveOnboarding(
 		}
 		return patch, resolved, nil
 	})
+	if err != nil {
+		return updated, c, err
+	}
+	c, err = s.withTemplates(ctx, projectID, c, templatesAfterWrite)
+	if err != nil {
+		return projects.Project{}, ProjectContext{}, err
+	}
+	return updated, c, nil
 }

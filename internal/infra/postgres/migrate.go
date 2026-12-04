@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,7 +13,9 @@ import (
 	"github.com/quasarank/quasarank/migrations"
 )
 
-func openGooseProvider(ctx context.Context, dsn string) (*goose.Provider, func(), error) {
+// openGooseProviderFS builds an isolated goose Provider over fsys; production
+// callers pass the embedded migrations.FS.
+func openGooseProviderFS(ctx context.Context, dsn string, fsys fs.FS) (*goose.Provider, func(), error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, nil, errors.New("postgres: database DSN must not be empty")
 	}
@@ -37,7 +40,7 @@ func openGooseProvider(ctx context.Context, dsn string) (*goose.Provider, func()
 	provider, err := goose.NewProvider(
 		goose.DialectPostgres,
 		db,
-		migrations.FS,
+		fsys,
 		goose.WithTableName("public.goose_db_version"),
 		goose.WithDisableGlobalRegistry(true),
 	)
@@ -53,7 +56,7 @@ func openGooseProvider(ctx context.Context, dsn string) (*goose.Provider, func()
 // pgx/v5/stdlib using an isolated Provider (no global goose state) and version
 // table public.goose_db_version.
 func MigrateUp(ctx context.Context, dsn string) error {
-	provider, cleanup, err := openGooseProvider(ctx, dsn)
+	provider, cleanup, err := openGooseProviderFS(ctx, dsn, migrations.FS)
 	if err != nil {
 		return err
 	}
@@ -73,7 +76,7 @@ func MigrateDownTo(ctx context.Context, dsn string, targetVersion int64) error {
 		return errors.New("postgres: target migration version must be >= 0")
 	}
 
-	provider, cleanup, err := openGooseProvider(ctx, dsn)
+	provider, cleanup, err := openGooseProviderFS(ctx, dsn, migrations.FS)
 	if err != nil {
 		return err
 	}

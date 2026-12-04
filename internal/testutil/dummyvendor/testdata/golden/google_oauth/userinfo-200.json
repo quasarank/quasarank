@@ -1,0 +1,15 @@
+{
+  "vendor": "google_oauth",
+  "name": "userinfo-200",
+  "provenance": "Google OAuth 2.0 token/userinfo/revoke reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v1/userinfo",
+    "headers": {"Authorization": "Bearer *", "Accept": "application/json"}
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"sub":"112233445566","email":"owner@example.com"}
+  }
+}

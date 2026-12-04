@@ -52,7 +52,7 @@ function triggerFileDownload(content: string, fileName: string, mimeType: string
   }
 }
 
-export interface PromptEditorModalProps {
+interface PromptEditorModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
@@ -134,7 +134,7 @@ export function PromptEditorModal({
                 {editingPrompt ? 'Edit Tracked Prompt' : 'Add Tracked Prompt'}
               </Dialog.Title>
               <Dialog.Description className="mt-0.5 text-xs text-slate-500">
-                Track a B2B SaaS buyer query across your configured AI engines.
+                Track a buyer query across your configured AI engines.
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
@@ -192,7 +192,7 @@ export function PromptEditorModal({
                 rows={3}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder="What is the best B2B observability platform for Kubernetes?"
+                placeholder="What is the best observability platform for Kubernetes?"
                 className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
               />
             </div>
@@ -231,7 +231,7 @@ export function PromptEditorModal({
   );
 }
 
-export interface GeneratePromptsModalProps {
+interface GeneratePromptsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
@@ -329,7 +329,7 @@ export function GeneratePromptsModal({
                 Generate Prompts with AI
               </Dialog.Title>
               <Dialog.Description className="mt-0.5 text-xs text-slate-500">
-                Draft neutral B2B buyer prompts from your project context (saves nothing until you
+                Draft neutral buyer prompts from your project context (saves nothing until you
                 confirm).
               </Dialog.Description>
             </div>
@@ -428,7 +428,7 @@ export function GeneratePromptsModal({
   );
 }
 
-export interface ImportPromptsCsvModalProps {
+interface ImportPromptsCsvModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
@@ -574,7 +574,7 @@ export function ImportPromptsCsvModal({
                 rows={6}
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
-                placeholder={'prompt,topic,paused\nbest B2B SaaS observability tool,Observability,false'}
+                placeholder={'prompt,topic,paused\nbest observability tool,Observability,false'}
                 className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
               />
             </div>
@@ -614,7 +614,7 @@ interface PromptStats {
   ownedCitations: number;
 }
 
-export interface PromptsInventoryTabProps {
+interface PromptsInventoryTabProps {
   projectId: string;
   trackerState: AIVisTrackerState;
   observationRows: AIVisObservationRow[];

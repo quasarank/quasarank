@@ -57,7 +57,7 @@ export function errorRoute(r: {
   search?: string;
   once?: boolean;
   status: number;
-  error: { error: string; code: string };
+  error: { error: string; code: string; retryable?: boolean; retry_after_seconds?: number };
 }): ApiRoute {
   const label = routeLabel(r.method, r.path, r.search);
   if (r.status < 400) {

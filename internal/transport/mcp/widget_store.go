@@ -29,6 +29,27 @@ var WidgetShowTools = map[string]string{
 	"get_search_console_performance": "show_search_console_performance",
 }
 
+// widgetForwardedMetaKeys are the only out.Meta entries a snapshot keeps and
+// Display forwards: the source tool's Quasarank page url, so the widget's
+// "Open in Quasarank" link resolves. A source tool without a url forwards
+// nothing.
+var widgetForwardedMetaKeys = []string{"url"}
+
+// forwardedWidgetMeta returns the non-empty string entries of meta named in
+// widgetForwardedMetaKeys, or nil when there are none.
+func forwardedWidgetMeta(meta map[string]any) map[string]any {
+	var out map[string]any
+	for _, key := range widgetForwardedMetaKeys {
+		if v, ok := meta[key].(string); ok && v != "" {
+			if out == nil {
+				out = make(map[string]any, len(widgetForwardedMetaKeys))
+			}
+			out[key] = v
+		}
+	}
+	return out
+}
+
 // WidgetContext records the call that produced a snapshot.
 type WidgetContext struct {
 	Tool      string          `json:"tool"`
@@ -40,6 +61,8 @@ type WidgetSnapshot struct {
 	Context WidgetContext `json:"context"`
 	Data    any           `json:"data"`
 	Text    string        `json:"text"`
+	// Meta keeps only the forwarded out.Meta entries (the page url).
+	Meta map[string]any `json:"meta,omitempty"`
 }
 
 // ProjectGetter is the projects.Service subset the widget store needs.
@@ -95,6 +118,7 @@ func (w *WidgetStore) Remember(_ context.Context, tool string, args json.RawMess
 		Context: WidgetContext{Tool: tool, Arguments: bytes.Clone(args)},
 		Data:    data,
 		Text:    out.Text,
+		Meta:    forwardedWidgetMeta(out.Meta),
 	}
 	key := widgetCacheKey(tool, projectID, resultID)
 	if err := w.cache.Set(WidgetCacheNamespace, key, WidgetCacheSchemaVersion, WidgetSnapshotTTL, snapshot); err != nil {
@@ -107,43 +131,70 @@ func (w *WidgetStore) Remember(_ context.Context, tool string, args json.RawMess
 	return out
 }
 
-// Display returns the saved snapshot of tool for projectID and resultID. It
-// never runs the source tool. An unknown or archived project, or a snapshot
-// that is missing, expired, or saved for another project or tool, returns an
-// error wrapping domain.ErrNotFound.
-func (w *WidgetStore) Display(ctx context.Context, tool, projectID, resultID string) (ToolOutput, error) {
-	notFound := fmt.Errorf("%w: project not found", domain.ErrNotFound)
-	if w == nil || w.projects == nil {
-		return ToolOutput{}, notFound
+// Lookup returns the saved snapshot of tool for projectID and resultID. ok is
+// false when the store is unset, the project is malformed, unknown or
+// archived, or the snapshot is missing, expired, or saved for another tool or
+// project (the cache key carries both, and the stored tool is re-checked).
+// Data is the stored JSON as a json.RawMessage, so numbers keep their digits.
+// Lookup never runs the source tool.
+func (w *WidgetStore) Lookup(ctx context.Context, tool, projectID, resultID string) (WidgetSnapshot, bool) {
+	pid, active := w.activeProject(ctx, projectID)
+	if !active || w.cache == nil || resultID == "" {
+		return WidgetSnapshot{}, false
 	}
-	pid, err := uuid.Parse(projectID)
-	if err != nil {
-		return ToolOutput{}, notFound
-	}
-	if _, err := w.projects.Get(ctx, pid, false); err != nil {
-		return ToolOutput{}, notFound
-	}
-	miss := fmt.Errorf("%w: This saved result is unavailable or expired. Run %s for this project again, then show its new resultId. Displaying results never runs research automatically.", domain.ErrNotFound, tool)
-	if w.cache == nil {
-		return ToolOutput{}, miss
-	}
-	// Decode data as raw JSON so the widget receives the stored digits exactly.
 	var data json.RawMessage
 	snapshot := WidgetSnapshot{Data: &data}
 	hit, err := w.cache.Get(WidgetCacheNamespace, widgetCacheKey(tool, pid.String(), resultID), WidgetCacheSchemaVersion, &snapshot)
 	if err != nil {
 		w.logger.Warn("mcp widget snapshot not read", "tool", tool)
-		return ToolOutput{}, miss
+		return WidgetSnapshot{}, false
 	}
 	if !hit || snapshot.Context.Tool != tool || len(data) == 0 {
-		return ToolOutput{}, miss
+		return WidgetSnapshot{}, false
 	}
 	snapshot.Data = data
+	return snapshot, true
+}
+
+// activeProject parses projectID and reports whether it names an active
+// (non-archived) project.
+func (w *WidgetStore) activeProject(ctx context.Context, projectID string) (uuid.UUID, bool) {
+	if w == nil || w.projects == nil {
+		return uuid.Nil, false
+	}
+	pid, err := uuid.Parse(projectID)
+	if err != nil {
+		return uuid.Nil, false
+	}
+	if _, err := w.projects.Get(ctx, pid, false); err != nil {
+		return uuid.Nil, false
+	}
+	return pid, true
+}
+
+// Display returns the saved snapshot of tool for projectID and resultID, with
+// Meta {projectId, quasarankWidget} plus the forwarded url when the source
+// tool set one. It never runs the source tool. An unknown or archived
+// project, or a snapshot that is missing, expired, or saved for another
+// project or tool, returns an error wrapping domain.ErrNotFound.
+func (w *WidgetStore) Display(ctx context.Context, tool, projectID, resultID string) (ToolOutput, error) {
+	snapshot, ok := w.Lookup(ctx, tool, projectID, resultID)
+	if !ok {
+		if _, active := w.activeProject(ctx, projectID); !active {
+			return ToolOutput{}, fmt.Errorf("%w: project not found", domain.ErrNotFound)
+		}
+		return ToolOutput{}, fmt.Errorf("%w: This saved result is unavailable or expired. Run %s for this project again, then show its new resultId. Displaying results never runs research automatically.", domain.ErrNotFound, tool)
+	}
+	pid, _ := uuid.Parse(projectID)
+	meta := map[string]any{"projectId": pid.String(), "quasarankWidget": snapshot}
+	for key, value := range forwardedWidgetMeta(snapshot.Meta) {
+		meta[key] = value
+	}
 	return ToolOutput{
 		Text:              "Showing the saved Quasarank results.",
 		StructuredContent: map[string]any{"displayed": true, "resultId": resultID},
 		WidgetResourceURI: MCPWidgetURI,
-		Meta:              map[string]any{"projectId": pid.String(), "quasarankWidget": snapshot},
+		Meta:              meta,
 	}, nil
 }
 

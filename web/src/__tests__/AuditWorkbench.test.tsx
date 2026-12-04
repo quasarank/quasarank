@@ -1724,7 +1724,7 @@ describe('Site Audit React 19 Workbench (Gate G7)', () => {
     expect(expiresField).toHaveAttribute('type', 'datetime-local');
     expect(panel.getByRole('button', { name: /save credential/i })).toBeInTheDocument();
     expect(panelRoot).toHaveTextContent(
-      'Per-host cookie access for staging environments, gated B2B documentation, or bot-protected sites. Secrets are encrypted at rest, replayed only over HTTPS to the exact host, and never shown again.',
+      'Per-host cookie access for staging environments, gated documentation, or bot-protected sites. Secrets are encrypted at rest, replayed only over HTTPS to the exact host, and never shown again.',
     );
     expect(panel.queryByLabelText(/credential type/i)).not.toBeInTheDocument();
     expect(panel.queryByLabelText(/signature/i)).not.toBeInTheDocument();

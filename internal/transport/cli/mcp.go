@@ -91,7 +91,8 @@ func runMCPStdio(cmd *cobra.Command, deps Deps, gf *globalFlags) error {
 	}
 	defer svcs.Close()
 
-	reg, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
+	baseURL := "http://127.0.0.1:" + strconv.Itoa(svcs.cfg.Server.Port)
+	toolDeps := mcptransport.ToolDeps{
 		ProjectToolDeps:    mcptransport.ProjectToolDeps{Projects: svcs.projects, Context: svcs.projCtx, Website: svcs.website},
 		KeywordsToolDeps:   mcptransport.KeywordsToolDeps{Keywords: svcs.keywords},
 		AuditToolDeps:      mcptransport.AuditToolDeps{Audits: svcs.audits},
@@ -103,16 +104,24 @@ func runMCPStdio(cmd *cobra.Command, deps Deps, gf *globalFlags) error {
 			Research: svcs.aivisResearch,
 			Explorer: svcs.aivisExplorer,
 		},
-		Widgets: mcptransport.NewWidgetStore(svcs.cache, svcs.projects, logger),
-		Logger:  logger,
-	})
+		RankToolDeps:     mcptransport.RankToolDeps{Rank: svcs.rank},
+		GSCToolDeps:      mcptransport.GSCToolDeps{GSC: svcs.gsc},
+		GA4ToolDeps:      mcptransport.GA4ToolDeps{GA4: svcs.ga4, Opportunities: svcs.opportunities},
+		IndexNowToolDeps: mcptransport.IndexNowToolDeps{IndexNow: svcs.indexnow},
+		ReportsToolDeps:  mcptransport.ReportsToolDeps{Reports: svcs.reporting.reports, Templates: svcs.reporting.templates},
+		Widgets:          svcs.widgets,
+		Logger:           logger,
+		FallbackBaseURL:  baseURL,
+	}
+	deps.observeWiring(compositionWiring{root: "mcp", toolDeps: toolDeps, reporting: svcs.reporting})
+	reg, err := mcptransport.NewDefaultRegistry(toolDeps)
 	if err != nil {
 		return fmt.Errorf("build mcp tool registry: %w", err)
 	}
 	server := mcptransport.NewServer(reg, mcptransport.ServerOptions{
 		Version: deps.version(),
 		Source:  mcptransport.SourceStdio,
-		BaseURL: "http://127.0.0.1:" + strconv.Itoa(svcs.cfg.Server.Port),
+		BaseURL: baseURL,
 		Logger:  logger,
 	})
 

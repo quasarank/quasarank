@@ -1,0 +1,29 @@
+{
+  "vendor": "ga4",
+  "name": "backend-error-503",
+  "provenance": "Google Analytics Admin API v1alpha reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v1alpha/properties/123456/dataStreams",
+    "query": [
+      "pageSize"
+    ],
+    "headers": {
+      "Authorization": "Bearer *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": 503,
+        "message": "The service is currently unavailable.",
+        "status": "UNAVAILABLE"
+      }
+    }
+  }
+}

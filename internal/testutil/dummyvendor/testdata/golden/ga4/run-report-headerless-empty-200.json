@@ -1,0 +1,60 @@
+{
+  "vendor": "ga4",
+  "name": "run-report-headerless-empty-200",
+  "provenance": "Google Analytics Data API v1beta runReport reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v1beta/properties/123456:runReport",
+    "headers": {
+      "Authorization": "Bearer *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": [
+      "dateRanges.0.startDate",
+      "dateRanges.0.endDate",
+      "metrics",
+      "keepEmptyRows",
+      "returnPropertyQuota"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "metadata": {
+        "currencyCode": "USD",
+        "timeZone": "America/New_York"
+      },
+      "propertyQuota": {
+        "tokensPerDay": {
+          "consumed": 12,
+          "remaining": 199988
+        },
+        "tokensPerHour": {
+          "consumed": 12,
+          "remaining": 39988
+        },
+        "concurrentRequests": {
+          "consumed": 0,
+          "remaining": 10
+        },
+        "serverErrorsPerProjectPerHour": {
+          "consumed": 0,
+          "remaining": 10
+        },
+        "potentiallyThresholdedRequestsPerHour": {
+          "consumed": 0,
+          "remaining": 120
+        },
+        "tokensPerProjectPerHour": {
+          "consumed": 12,
+          "remaining": 13988
+        }
+      },
+      "kind": "analyticsData#runReport"
+    }
+  }
+}

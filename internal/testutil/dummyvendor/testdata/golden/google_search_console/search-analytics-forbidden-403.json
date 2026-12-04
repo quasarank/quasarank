@@ -1,0 +1,16 @@
+{
+  "vendor": "google_search_console",
+  "name": "search-analytics-forbidden-403",
+  "provenance": "Search Console API v3 / URL Inspection API v1 reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/webmasters/v3/sites/sc-domain:example.com/searchAnalytics/query",
+    "headers": {"Authorization": "Bearer *", "Content-Type": "application/json", "Accept": "application/json"},
+    "json_fields": ["startDate", "endDate", "dimensions", "type", "rowLimit", "startRow", "dataState"]
+  },
+  "response": {
+    "status": 403,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"error":{"code":403,"message":"User does not have sufficient permission for site 'sc-domain:example.com'. See also the Search Console help center.","status":"PERMISSION_DENIED","errors":[{"message":"User does not have sufficient permission for site 'sc-domain:example.com'.","domain":"global","reason":"forbidden"}]}}
+  }
+}

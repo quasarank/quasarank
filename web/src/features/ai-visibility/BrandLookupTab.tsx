@@ -59,7 +59,7 @@ const SOV_BAR_COLORS = [
   'bg-rose-500',
 ] as const;
 
-export interface ClientDetectedTarget {
+interface ClientDetectedTarget {
   type: 'domain' | 'keyword';
   normalizedValue: string;
   hasNonRootPath: boolean;
@@ -95,7 +95,7 @@ function isValidPublicHost(host: string): boolean {
  * contains ".", and parses as a valid http(s) public hostname/URL -> "domain";
  * otherwise "keyword".
  */
-export function detectBrandLookupTarget(raw: string): ClientDetectedTarget {
+function detectBrandLookupTarget(raw: string): ClientDetectedTarget {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return { type: 'keyword', normalizedValue: '', hasNonRootPath: false };
@@ -188,7 +188,7 @@ interface FlattenedQueryRow {
   query: AIVisBrandLookupTopQuery;
 }
 
-export interface BrandLookupTabProps {
+interface BrandLookupTabProps {
   projectId: string;
   defaultDomain?: string;
 }
@@ -500,7 +500,7 @@ export function BrandLookupTab({ projectId, defaultDomain }: BrandLookupTabProps
                     setValidationError(null);
                   }
                 }}
-                placeholder="acme.io, acme.io/blog, or B2B workflow automation"
+                placeholder="acme.io, acme.io/blog, or workflow automation"
                 className="mt-1.5 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
               />
             </div>

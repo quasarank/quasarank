@@ -166,57 +166,6 @@ func ExportSavedKeywordsCSV(w io.Writer, rows []SavedKeywordRow, includeBOM bool
 	return cw.Error()
 }
 
-// ExportResearchCSV writes keyword research rows in the canonical 6-column RFC 4180 CSV format,
-// qualifying Volume, CPC, and Competition headers with locationDisplayLabel when non-empty.
-func ExportResearchCSV(w io.Writer, rows []KeywordResearchRow, locationDisplayLabel string, includeBOM bool) error {
-	if w == nil {
-		return fmt.Errorf("%w: csv writer is required", domain.ErrValidation)
-	}
-	if includeBOM {
-		if _, err := w.Write(utf8BOM); err != nil {
-			return err
-		}
-	}
-
-	cw := csv.NewWriter(w)
-	cw.UseCRLF = false
-
-	label := strings.TrimSpace(domain.SanitizeNUL(locationDisplayLabel))
-	var header []string
-	if label == "" {
-		header = []string{"Keyword", "Volume", "CPC", "Competition", "Score", "Intent"}
-	} else {
-		header = []string{
-			"Keyword",
-			fmt.Sprintf("Volume (%s)", label),
-			fmt.Sprintf("CPC (%s)", label),
-			fmt.Sprintf("Competition (%s)", label),
-			"Score",
-			"Intent",
-		}
-	}
-	if err := cw.Write(header); err != nil {
-		return err
-	}
-
-	for _, row := range rows {
-		rec := []string{
-			SanitizeCSVCell(row.Keyword),
-			formatCSVIntPtr(row.SearchVolume),
-			formatCSVFloat2Ptr(row.CPC),
-			formatCSVFloat2Ptr(row.Competition),
-			formatCSVIntPtr(row.KeywordDifficulty),
-			SanitizeCSVCell(row.Intent),
-		}
-		if err := cw.Write(rec); err != nil {
-			return err
-		}
-	}
-
-	cw.Flush()
-	return cw.Error()
-}
-
 type csvColumnMap struct {
 	keyword      int
 	volume       int
@@ -702,7 +651,7 @@ func extractPlainTextFirstColumn(line string, lineNo int) (string, error) {
 }
 
 // ParseImportKeywords parses either a structured RFC 4180 CSV (round-trip compatible with
-// ExportSavedKeywordsCSV and ExportResearchCSV) or a headerless plain-text / single-column keyword list.
+// ExportSavedKeywordsCSV and the web research export) or a headerless plain-text / single-column keyword list.
 // It strips UTF-8 BOM, neutralizes OWASP leading apostrophes cleanly, deduplicates preserving first-seen
 // order while unioning tags, enforces the 5 MiB size limit and 2,000-keyword cap, and cites exact 1-based
 // line numbers and column names on validation errors.

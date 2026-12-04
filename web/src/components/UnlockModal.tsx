@@ -3,7 +3,7 @@ import { AlertCircle, KeyRound } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { UnauthorizedError, exchangeToken } from '../lib/api';
 
-export interface UnlockModalProps {
+interface UnlockModalProps {
   open: boolean;
   onUnlocked: () => void;
 }

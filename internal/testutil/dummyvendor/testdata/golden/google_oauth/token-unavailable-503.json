@@ -1,0 +1,15 @@
+{
+  "vendor": "google_oauth",
+  "name": "token-unavailable-503",
+  "provenance": "Google OAuth 2.0 token/userinfo/revoke reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/token",
+    "headers": {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+  },
+  "response": {
+    "status": 503,
+    "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+    "body": {"error":"temporarily_unavailable","error_description":"The service is temporarily unavailable."}
+  }
+}

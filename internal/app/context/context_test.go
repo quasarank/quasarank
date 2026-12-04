@@ -741,6 +741,10 @@ func TestContext_SaveOnboardingRejectsSelfCompetitorAndRendersMarkdownDigest(t *
 		"",
 		"_Empty_",
 		"",
+		"## Report templates",
+		"",
+		"_Empty_",
+		"",
 		"Missing sections: business_overview, current_goal, positioning, writing_preferences",
 	}, "\n")
 	if emptyDigest != wantEmpty {
@@ -818,6 +822,10 @@ func TestContext_SaveOnboardingRejectsSelfCompetitorAndRendersMarkdownDigest(t *
 		"",
 		"- 2026-08-15: Keyword research. Verdict: go. [id: 11111111-2222-3333-4444-555555555555]",
 		"",
+		"## Report templates",
+		"",
+		"_Empty_",
+		"",
 		"Missing sections: none",
 	}, "\n")
 	if populatedDigest != wantPopulated {
@@ -838,7 +846,7 @@ func TestContext_SaveOnboardingRejectsSelfCompetitorAndRendersMarkdownDigest(t *
 	if !strings.Contains(atLimit, "## Research log (20 entries)\n\n") {
 		t.Fatalf("missing 20-entries heading:\n%s", atLimit)
 	}
-	if !strings.Contains(atLimit, "\n\n_Older entries within the 90-day window are omitted._\n\nMissing sections: none") {
+	if !strings.Contains(atLimit, "\n\n_Older entries within the 90-day window are omitted._\n\n## Report templates\n\n_Empty_\n\nMissing sections: none") {
 		t.Fatalf("missing truncation notice:\n%s", atLimit)
 	}
 	if strings.Contains(populatedDigest, "_Older entries") {

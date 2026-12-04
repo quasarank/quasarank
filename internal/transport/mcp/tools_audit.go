@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/quasarank/quasarank/internal/app/audit"
+	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
@@ -23,10 +24,6 @@ import (
 // services are allowed for listing; handlers require a non-nil Audits.
 type AuditToolDeps struct {
 	Audits *audit.Service
-	// ProjectLookup, when set, makes list_site_audits return not_found for a
-	// projectId that does not exist. NewDefaultRegistry fills it from
-	// ProjectToolDeps.Projects.
-	ProjectLookup ProjectGetter
 }
 
 const auditGroup = "site_audit"
@@ -62,11 +59,12 @@ func auditRuleCodes() []string {
 }
 
 // AuditTools returns the Group 9 site_audit tool definitions. Constructing
-// and listing them never dereferences deps.
-func AuditTools(deps AuditToolDeps) []ToolDefinition {
+// and listing them never dereferences deps or projects.
+func AuditTools(deps AuditToolDeps, projects *projects.Service) []ToolDefinition {
+	lookup := projectLookup(projects)
 	return []ToolDefinition{
-		runSiteAuditTool(deps),
-		listSiteAuditsTool(deps),
+		runSiteAuditTool(deps, lookup),
+		listSiteAuditsTool(deps, lookup),
 		deleteSiteAuditTool(deps),
 		getAuditStatusTool(deps),
 		getAuditIssuesTool(deps),
@@ -121,6 +119,16 @@ func requireProject(ctx context.Context, lookup ProjectGetter, pid uuid.UUID) er
 		}
 	}
 	return nil
+}
+
+// projectLookup adapts an optional projects service for requireProject. A nil
+// service stays a nil interface, so the project check is skipped rather than
+// dereferencing a typed nil.
+func projectLookup(svc *projects.Service) ProjectGetter {
+	if svc == nil {
+		return nil
+	}
+	return svc
 }
 
 func plural(n int, word string) string {
@@ -211,9 +219,8 @@ func enumSchema(values []string, description string) map[string]any {
 	return map[string]any{"type": "string", "enum": values, "description": description}
 }
 
-func nullableInt() map[string]any    { return map[string]any{"type": []any{"integer", "null"}} }
-func nullableNumber() map[string]any { return map[string]any{"type": []any{"number", "null"}} }
-func objectSchema() map[string]any   { return map[string]any{"type": "object"} }
+func nullableInt() map[string]any  { return map[string]any{"type": []any{"integer", "null"}} }
+func objectSchema() map[string]any { return map[string]any{"type": "object"} }
 
 // ---------------------------------------------------------------------------
 // run_site_audit
@@ -237,7 +244,7 @@ type runSiteAuditOutput struct {
 
 const excludePathsDescription = `Paths to leave out of the audit, up to 20. Each is matched against the URL's path and query string from the start, like a robots.txt Disallow rule: "/blog/" skips everything under /blog/, "*" matches any characters ("/*/print", "/*?sort="), and a trailing "$" pins the end ("/*.pdf$"). No regex. Excluded URLs are not fetched, do not count against maxPages, and are left out of pages and issues; links to them are not checked, and the orphan-page check is skipped because links from excluded pages are unknown. The start URL must not match.`
 
-func runSiteAuditTool(deps AuditToolDeps) ToolDefinition {
+func runSiteAuditTool(deps AuditToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "run_site_audit",
 		Title: "Run site audit",
@@ -295,7 +302,7 @@ func runSiteAuditTool(deps AuditToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			strategy := domain.LighthouseStrategyAuto
@@ -380,7 +387,7 @@ func formatAuditListText(items []domain.AuditListItem, total int) string {
 	return strings.Join(lines, "\n")
 }
 
-func listSiteAuditsTool(deps AuditToolDeps) ToolDefinition {
+func listSiteAuditsTool(deps AuditToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "list_site_audits",
 		Title: "List site audits",
@@ -406,7 +413,7 @@ func listSiteAuditsTool(deps AuditToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			items, total, err := deps.Audits.ListAudits(ctx, pid, listSiteAuditsLimit, 0)

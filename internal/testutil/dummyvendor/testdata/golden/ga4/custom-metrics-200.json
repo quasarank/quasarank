@@ -1,0 +1,33 @@
+{
+  "vendor": "ga4",
+  "name": "custom-metrics-200",
+  "provenance": "Google Analytics Admin API v1beta reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v1beta/properties/123456/customMetrics",
+    "query": [
+      "pageSize"
+    ],
+    "headers": {
+      "Authorization": "Bearer *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "customMetrics": [
+        {
+          "name": "properties/123456/customMetrics/3001",
+          "parameterName": "seats",
+          "displayName": "Seats",
+          "measurementUnit": "STANDARD",
+          "scope": "EVENT"
+        }
+      ]
+    }
+  }
+}

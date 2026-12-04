@@ -38,7 +38,7 @@ import {
   type RankedKeywordsFilterDraft,
 } from './domainValidation';
 
-export interface RankedKeywordsTabProps {
+interface RankedKeywordsTabProps {
   projectId: string;
   target: string;
   scope: DomainScope;
@@ -450,7 +450,7 @@ export function RankedKeywordsTab({
                   type="text"
                   value={draft.include}
                   onChange={(e) => setDraft((prev) => ({ ...prev, include: e.target.value }))}
-                  placeholder="crm, b2b+saas"
+                  placeholder="crm, sales+automation"
                   className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                 />
               </div>

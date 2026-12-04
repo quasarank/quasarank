@@ -1,9 +1,12 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -30,6 +33,14 @@ const (
 	mcpServerCacheLimit  = 16
 	mcpSDKMinLogLevel    = slog.LevelWarn
 	mcpServerBaseURLHead = "http://"
+
+	// mcpAppsPeekLimit bounds how much of a POST body peekSupportsApps reads to
+	// find MCP Apps support. A body whose capabilities sit past it counts as plain.
+	mcpAppsPeekLimit = 64 << 10
+	// mcpAppsKeySuffix and mcpPlainKeySuffix split the per-Host server cache by
+	// MCP Apps support, so each client gets the matching initialize handshake.
+	mcpAppsKeySuffix  = "|apps"
+	mcpPlainKeySuffix = "|plain"
 )
 
 // MCPOptions mounts the Streamable HTTP MCP endpoint at MCPPath.
@@ -48,7 +59,7 @@ type mcpEndpoint struct {
 	logger   *slog.Logger // Warn-level, redacting: the SDK logs session ids at Info.
 	closing  <-chan struct{}
 
-	servers sync.Map // lower-cased validated loopback r.Host -> *mcp.Server
+	servers sync.Map // lower-cased validated loopback r.Host + "|apps" or "|plain" -> *mcp.Server
 	cached  atomic.Int32
 	handler http.Handler
 }
@@ -89,7 +100,7 @@ func (e *mcpEndpoint) streamPrep(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodPost {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-			ctx, cancel := context.WithCancel(r.Context())
+			ctx, cancel := context.WithCancel(withMCPApps(r.Context(), peekSupportsApps(r)))
 			defer cancel()
 			go func() {
 				select {
@@ -104,19 +115,29 @@ func (e *mcpEndpoint) streamPrep(next http.Handler) http.Handler {
 	})
 }
 
-// server returns the cached *mcp.Server for r.Host, so CallerInfo.BaseURL matches the address
-// the client used. HostOriginGuard has already restricted r.Host to 127.0.0.1 or localhost
-// with a valid port; the cache is bounded, and hosts past the bound get an uncached server.
+// server returns the cached *mcp.Server for r.Host and the request's MCP Apps support, so
+// CallerInfo.BaseURL matches the address the client used and an Apps client's initialize gets
+// the resources capability while a plain client's does not. HostOriginGuard has already
+// restricted r.Host to 127.0.0.1 or localhost with a valid port; the cache is bounded, and keys
+// past the bound get an uncached server. The SDK calls server for every request but uses the
+// result only to open new sessions: a request with a session id stays on its session's
+// server, whose negotiation middleware still honors per-request _meta.
 func (e *mcpEndpoint) server(r *http.Request) *mcp.Server {
-	key := strings.ToLower(r.Host)
+	host := strings.ToLower(r.Host)
+	apps := mcpAppsFrom(r.Context())
+	key := host + mcpPlainKeySuffix
+	if apps {
+		key = host + mcpAppsKeySuffix
+	}
 	if cached, ok := e.servers.Load(key); ok {
 		return cached.(*mcp.Server)
 	}
 	srv := mcptransport.NewServer(e.registry, mcptransport.ServerOptions{
-		Version: e.version,
-		Source:  mcptransport.SourceHTTP,
-		BaseURL: mcpServerBaseURLHead + key,
-		Logger:  e.logger,
+		Version:      e.version,
+		Source:       mcptransport.SourceHTTP,
+		BaseURL:      mcpServerBaseURLHead + host,
+		SupportsApps: apps,
+		Logger:       e.logger,
 	})
 	if e.cached.Load() >= mcpServerCacheLimit {
 		return srv
@@ -126,6 +147,53 @@ func (e *mcpEndpoint) server(r *http.Request) *mcp.Server {
 		e.cached.Add(1)
 	}
 	return actual.(*mcp.Server)
+}
+
+type mcpAppsKey struct{}
+
+// withMCPApps records the request's peeked MCP Apps support in ctx.
+func withMCPApps(ctx context.Context, apps bool) context.Context {
+	return context.WithValue(ctx, mcpAppsKey{}, apps)
+}
+
+// mcpAppsFrom returns the MCP Apps support recorded by withMCPApps; false when absent.
+func mcpAppsFrom(ctx context.Context) bool {
+	apps, _ := ctx.Value(mcpAppsKey{}).(bool)
+	return apps
+}
+
+// mcpPeekMessage is the part of one JSON-RPC message that carries MCP Apps support.
+type mcpPeekMessage struct {
+	Method string `json:"method"`
+	Params struct {
+		Capabilities *mcp.ClientCapabilities `json:"capabilities"`
+		Meta         map[string]any          `json:"_meta"`
+	} `json:"params"`
+}
+
+// peekSupportsApps reports whether a POST body advertises MCP Apps support, through initialize
+// params.capabilities.extensions or a per-request _meta clientCapabilities. It reads at most
+// mcpAppsPeekLimit bytes and always restores the complete body for the SDK, so it never fails
+// the request: a read or decode error, a batch, or capabilities past the limit mean plain (the
+// plain server's negotiation middleware still reads the session capabilities). The body is
+// never logged.
+func peekSupportsApps(r *http.Request) bool {
+	if r.Method != http.MethodPost || r.Body == nil || r.Body == http.NoBody {
+		return false
+	}
+	peeked, _ := io.ReadAll(io.LimitReader(r.Body, mcpAppsPeekLimit))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(peeked), r.Body), r.Body}
+	var msg mcpPeekMessage
+	if err := json.Unmarshal(peeked, &msg); err != nil {
+		return false
+	}
+	if msg.Method == "initialize" && mcptransport.SupportsAppsFromCapabilities(msg.Params.Capabilities) {
+		return true
+	}
+	return mcptransport.SupportsAppsFromMeta(msg.Params.Meta)
 }
 
 // liveSessions returns every open session across the cached per-Host servers.

@@ -19,7 +19,7 @@ body:
     id: happening
     attributes:
       label: What is happening?
-      description: What you cannot do today, and why it matters for B2B SaaS SEO and GEO work.
+      description: What you cannot do today, and why it matters for your SEO and GEO work.
     validations:
       required: true
   - type: textarea

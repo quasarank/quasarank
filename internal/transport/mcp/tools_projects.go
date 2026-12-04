@@ -145,6 +145,7 @@ type contextResearchLogDTO struct {
 }
 
 type contextReportTemplateDTO struct {
+	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 }
@@ -215,7 +216,7 @@ func toContextDTO(c projctx.ProjectContext) projectContextDTO {
 		Competitors:     make([]contextCompetitorDTO, 0, len(c.Competitors)),
 		KeyPages:        make([]contextKeyPageDTO, 0, len(c.KeyPages)),
 		ResearchLog:     make([]contextResearchLogDTO, 0, len(c.ResearchLog)),
-		ReportTemplates: []contextReportTemplateDTO{},
+		ReportTemplates: make([]contextReportTemplateDTO, 0, len(c.ReportTemplates)),
 	}
 	for _, s := range c.Sections {
 		out.Sections = append(out.Sections, contextSectionDTO{
@@ -242,6 +243,11 @@ func toContextDTO(c projctx.ProjectContext) projectContextDTO {
 	for _, e := range c.ResearchLog {
 		out.ResearchLog = append(out.ResearchLog, contextResearchLogDTO{
 			ID: e.ID.String(), EntryDate: e.EntryDate, Summary: e.Summary, CreatedBy: e.CreatedBy,
+		})
+	}
+	for _, r := range c.ReportTemplates {
+		out.ReportTemplates = append(out.ReportTemplates, contextReportTemplateDTO{
+			ID: r.ID.String(), Name: r.Name, Description: r.Description,
 		})
 	}
 	return out
@@ -290,7 +296,17 @@ func projectContextOutputSchema() json.RawMessage {
 		"competitors":     looseObjectArray(),
 		"keyPages":        looseObjectArray(),
 		"researchLog":     looseObjectArray(),
-		"reportTemplates": looseObjectArray(),
+		"reportTemplates": map[string]any{
+			"type": "array",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":          map[string]any{"type": "string", "description": "Report template ID; pass it to save_report as templateId."},
+					"name":        map[string]any{"type": "string"},
+					"description": map[string]any{"type": "string"},
+				},
+			},
+		},
 	})
 }
 
@@ -879,7 +895,7 @@ func researchProjectWebsiteTool(deps ProjectToolDeps) ToolDefinition {
 	return ToolDefinition{
 		Name:  "research_project_website",
 		Title: "Research project website",
-		Description: "Research a B2B SaaS website to draft its conversational brand name, domain, business overview, verified competitors (up to 5), suggested AI visibility topics (up to 5 topics with 5 prompts each), and suggested SEO seed keywords (up to 15). " +
+		Description: "Research a website to draft its conversational brand name, domain, business overview, verified competitors (up to 5), suggested AI visibility topics (up to 5 topics with 5 prompts each), and suggested SEO seed keywords (up to 15). " +
 			"Draft-only: saves nothing to the project. Review the draft with the user and call save_project_website_setup to store confirmed values. " +
 			"Uses paid external LLM and live SERP research with local USD budget guardrails; pass estimateOnly: true for a zero-cost dry-run estimate or maxCostUsd to cap spend.",
 		InputSchema: ObjectSchema(map[string]any{

@@ -23,7 +23,7 @@ import {
 } from '../../lib/api';
 import { LighthousePlaceholderView } from './LighthousePlaceholderView';
 
-export interface LighthouseViewProps {
+interface LighthouseViewProps {
   projectId: string;
   audit: Audit;
   lighthouse: AuditLighthouseResult[];

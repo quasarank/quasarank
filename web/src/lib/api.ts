@@ -4,16 +4,20 @@ import { z } from 'zod';
 // Error types & global 401 notification bus
 // ---------------------------------------------------------------------------
 
-export const AIVisCSVRowErrorSchema = z.object({
+const AIVisCSVRowErrorSchema = z.object({
   row: z.number().int(),
   reason: z.string(),
 });
 
 export type AIVisCSVRowError = z.infer<typeof AIVisCSVRowErrorSchema>;
 
-export interface ApiErrorDetails {
+interface ApiErrorDetails {
   runId?: string;
   fieldErrors?: AIVisCSVRowError[];
+  retryable?: boolean;
+  retryAfterSeconds?: number;
+  /** The decoded JSON error body, when there was one; read by mapError hooks. */
+  body?: unknown;
 }
 
 export class ApiError extends Error {
@@ -21,6 +25,9 @@ export class ApiError extends Error {
   readonly code: string;
   readonly runId?: string;
   readonly fieldErrors?: AIVisCSVRowError[];
+  readonly retryable?: boolean;
+  readonly retryAfterSeconds?: number;
+  readonly body?: unknown;
 
   constructor(status: number, code: string, message: string, details?: ApiErrorDetails) {
     super(message);
@@ -29,6 +36,9 @@ export class ApiError extends Error {
     this.code = code;
     this.runId = details?.runId;
     this.fieldErrors = details?.fieldErrors;
+    this.retryable = details?.retryable;
+    this.retryAfterSeconds = details?.retryAfterSeconds;
+    this.body = details?.body;
   }
 }
 
@@ -54,11 +64,25 @@ function emitUnauthorized(): void {
   }
 }
 
+/**
+ * Reports whether an error response means the local lab_session is missing or
+ * expired. Only this case opens UnlockModal: any other 401 code, and every
+ * upstream failure such as 424 REQUIRES_RECONNECT, stays a component error.
+ */
+export function isSessionUnauthorized(status: number, code: string): boolean {
+  if (status !== 401) {
+    return false;
+  }
+  return code === 'UNAUTHORIZED';
+}
+
 export const ApiErrorEnvelopeSchema = z.object({
   error: z.string().optional(),
   code: z.string().optional(),
   run_id: z.string().optional(),
   errors: z.array(AIVisCSVRowErrorSchema).optional(),
+  retryable: z.boolean().optional(),
+  retry_after_seconds: z.number().optional(),
 });
 
 function defaultCodeForStatus(status: number): string {
@@ -85,6 +109,8 @@ function defaultCodeForStatus(status: number): string {
       return 'PAYLOAD_TOO_LARGE';
     case 422:
       return 'TARGET_BLOCKED';
+    case 424:
+      return 'REQUIRES_RECONNECT';
     case 429:
       return 'RATE_LIMITED';
     case 501:
@@ -103,6 +129,8 @@ interface ParsedErrorResponse {
   message: string;
   runId?: string;
   fieldErrors?: AIVisCSVRowError[];
+  retryable?: boolean;
+  retryAfterSeconds?: number;
   raw: unknown;
 }
 
@@ -119,6 +147,8 @@ async function parseErrorResponse(response: Response): Promise<ParsedErrorRespon
         message: parsed.data.error || fallbackMessage,
         runId: parsed.data.run_id,
         fieldErrors: parsed.data.errors,
+        retryable: parsed.data.retryable,
+        retryAfterSeconds: parsed.data.retry_after_seconds,
         raw,
       };
     }
@@ -128,16 +158,50 @@ async function parseErrorResponse(response: Response): Promise<ParsedErrorRespon
   return { code: fallbackCode, message: fallbackMessage, raw };
 }
 
-interface ApiFetchOptions {
+interface ThrowForErrorResponseOptions {
+  /** Notify the onUnauthorized listeners when the session is unauthorized. */
+  notifyOn401: boolean;
+  /** Optional hook mapping the ApiError to a richer typed error. */
+  mapError?: (err: ApiError) => Error;
+}
+
+/**
+ * The single error path for every non-2xx response that is not the bootstrap
+ * token exchange. It parses the flat envelope, applies the strict session guard
+ * (only 401 UNAUTHORIZED notifies and throws UnauthorizedError), and otherwise
+ * throws an ApiError carrying the retry metadata, passed through mapError.
+ */
+async function throwForErrorResponse(
+  res: Response,
+  opts: ThrowForErrorResponseOptions,
+): Promise<never> {
+  const parsed = await parseErrorResponse(res);
+  if (isSessionUnauthorized(res.status, parsed.code)) {
+    if (opts.notifyOn401) {
+      emitUnauthorized();
+    }
+    throw new UnauthorizedError(parsed.message || 'Session authentication required');
+  }
+  const err = new ApiError(res.status, parsed.code, parsed.message, {
+    runId: parsed.runId,
+    fieldErrors: parsed.fieldErrors,
+    retryable: parsed.retryable,
+    retryAfterSeconds: parsed.retryAfterSeconds,
+    body: parsed.raw,
+  });
+  throw opts.mapError ? opts.mapError(err) : err;
+}
+
+export interface ApiFetchOptions {
   method?: string;
   body?: unknown;
   signal?: AbortSignal;
   notifyOn401?: boolean;
-  /** Optional hook mapping a non-2xx error body to a richer typed error. */
-  mapError?: (status: number, error: ParsedErrorResponse) => ApiError | undefined;
+  /** Optional hook mapping a non-2xx ApiError to a richer typed error. */
+  mapError?: (err: ApiError) => Error;
 }
 
-async function apiFetch<T>(
+export async function apiFetch<T>(
   url: string,
   schema: z.ZodType<T>,
   options: ApiFetchOptions = {},
@@ -159,24 +223,8 @@ async function apiFetch<T>(
     signal,
   });
 
-  if (response.status === 401) {
-    const { message } = await parseErrorResponse(response);
-    if (notifyOn401) {
-      emitUnauthorized();
-    }
-    throw new UnauthorizedError(message || 'Session authentication required');
-  }
-
   if (!response.ok) {
-    const parsedError = await parseErrorResponse(response);
-    const mapped = mapError?.(response.status, parsedError);
-    throw (
-      mapped ??
-      new ApiError(response.status, parsedError.code, parsedError.message, {
-        runId: parsedError.runId,
-        fieldErrors: parsedError.fieldErrors,
-      })
-    );
+    await throwForErrorResponse(response, { notifyOn401, mapError });
   }
 
   const payload: unknown = await response.json();
@@ -194,20 +242,8 @@ async function apiFetchText(
     signal,
   });
 
-  if (response.status === 401) {
-    const { message } = await parseErrorResponse(response);
-    if (notifyOn401) {
-      emitUnauthorized();
-    }
-    throw new UnauthorizedError(message || 'Session authentication required');
-  }
-
   if (!response.ok) {
-    const parsedError = await parseErrorResponse(response);
-    throw new ApiError(response.status, parsedError.code, parsedError.message, {
-      runId: parsedError.runId,
-      fieldErrors: parsedError.fieldErrors,
-    });
+    await throwForErrorResponse(response, { notifyOn401 });
   }
 
   const content = await response.text();
@@ -254,7 +290,7 @@ export const ExchangeResponseSchema = z
 // Projects Schemas
 // ---------------------------------------------------------------------------
 
-export const ProjectSchema = z.object({
+const ProjectSchema = z.object({
   id: z.string(),
   name: z.string(),
   brand_name: z.string().nullable(),
@@ -308,14 +344,12 @@ export interface UpdateProjectInput {
 // Lightweight Scraper Schemas
 // ---------------------------------------------------------------------------
 
-export const ScrapedPageSchema = z.object({
+const ScrapedPageSchema = z.object({
   url: z.string(),
   title: z.string().nullable(),
   text: z.string(),
   rendered_via_js: z.boolean(),
 });
-
-export type ScrapedPage = z.infer<typeof ScrapedPageSchema>;
 
 export const SiteReadResultSchema = z.object({
   root_url: z.string().optional(),
@@ -326,19 +360,11 @@ export const SiteReadResultSchema = z.object({
 
 export type SiteReadResult = z.infer<typeof SiteReadResultSchema>;
 
-export const MapLinksResultSchema = z.object({
-  root_url: z.string(),
-  blocked: z.boolean(),
-  urls: z.array(z.string()),
-});
-
-export type MapLinksResult = z.infer<typeof MapLinksResultSchema>;
-
 // ---------------------------------------------------------------------------
 // Project Context & Onboarding Save Schemas
 // ---------------------------------------------------------------------------
 
-export const CanonicalSectionKeySchema = z.enum([
+const CanonicalSectionKeySchema = z.enum([
   'business_overview',
   'current_goal',
   'positioning',
@@ -347,19 +373,17 @@ export const CanonicalSectionKeySchema = z.enum([
 
 export type CanonicalSectionKey = z.infer<typeof CanonicalSectionKeySchema>;
 
-export const KeyPageRoleSchema = z.enum(['hub', 'spoke', 'money', 'other']);
+const KeyPageRoleSchema = z.enum(['hub', 'spoke', 'money', 'other']);
 export type KeyPageRole = z.infer<typeof KeyPageRoleSchema>;
 
-export const ContextSectionSchema = z.object({
+const ContextSectionSchema = z.object({
   key: z.string(),
   content: z.string(),
   updated_at: z.string(),
   updated_by: z.string(),
 });
 
-export type ContextSection = z.infer<typeof ContextSectionSchema>;
-
-export const CustomSectionSchema = z.object({
+const CustomSectionSchema = z.object({
   slug: z.string(),
   title: z.string().nullable(),
   content: z.string(),
@@ -369,7 +393,7 @@ export const CustomSectionSchema = z.object({
 
 export type CustomSection = z.infer<typeof CustomSectionSchema>;
 
-export const CompetitorSchema = z.object({
+const CompetitorSchema = z.object({
   id: z.string(),
   domain: z.string(),
   name: z.string().nullable(),
@@ -380,7 +404,7 @@ export const CompetitorSchema = z.object({
 
 export type Competitor = z.infer<typeof CompetitorSchema>;
 
-export const KeyPageSchema = z.object({
+const KeyPageSchema = z.object({
   id: z.string(),
   url: z.string(),
   role: KeyPageRoleSchema,
@@ -392,7 +416,7 @@ export const KeyPageSchema = z.object({
 
 export type KeyPage = z.infer<typeof KeyPageSchema>;
 
-export const ResearchLogEntrySchema = z.object({
+const ResearchLogEntrySchema = z.object({
   id: z.string(),
   entry_date: z.string(),
   summary: z.string(),
@@ -400,9 +424,7 @@ export const ResearchLogEntrySchema = z.object({
   created_at: z.string(),
 });
 
-export type ResearchLogEntry = z.infer<typeof ResearchLogEntrySchema>;
-
-export const ProjectContextSchema = z.object({
+const ProjectContextSchema = z.object({
   brand_name: z.string().nullable(),
   sections: z.array(ContextSectionSchema),
   missing_sections: z.array(z.string()),
@@ -421,14 +443,14 @@ export const ProjectContextResponseSchema = z.object({
 
 export type ProjectContextResponse = z.infer<typeof ProjectContextResponseSchema>;
 
-export const OnboardingSaveResponseSchema = z.object({
+const OnboardingSaveResponseSchema = z.object({
   project: ProjectSchema,
   context: ProjectContextSchema,
 });
 
 export type OnboardingSaveResponse = z.infer<typeof OnboardingSaveResponseSchema>;
 
-export const CompetitorInputSchema = z.object({
+const CompetitorInputSchema = z.object({
   domain: z.string(),
   name: z.string().optional(),
   notes: z.string().optional(),
@@ -436,7 +458,7 @@ export const CompetitorInputSchema = z.object({
 
 export type CompetitorInput = z.infer<typeof CompetitorInputSchema>;
 
-export const KeyPageInputSchema = z.object({
+const KeyPageInputSchema = z.object({
   url: z.string(),
   role: KeyPageRoleSchema.optional(),
   topic: z.string().optional(),
@@ -457,7 +479,7 @@ export interface OnboardingSaveInput {
   key_pages?: KeyPageInput[];
 }
 
-export const PatchOpSchema = z.discriminatedUnion('op', [
+const PatchOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('set_brand_name'), brand_name: z.string() }),
   z.object({ op: z.literal('set_section'), section: CanonicalSectionKeySchema, content: z.string() }),
   z.object({
@@ -481,7 +503,7 @@ export type PatchOp = z.infer<typeof PatchOpSchema>;
 // Jobs, Steps, Schedules & Cron Tick Schemas
 // ---------------------------------------------------------------------------
 
-export const JobStatusSchema = z.enum([
+const JobStatusSchema = z.enum([
   'queued',
   'running',
   'sleeping',
@@ -503,15 +525,6 @@ export function isJobActive(status: JobStatus): boolean {
   );
 }
 
-export function isJobTerminal(status: JobStatus): boolean {
-  return (
-    status === 'completed' ||
-    status === 'partial' ||
-    status === 'failed' ||
-    status === 'cancelled'
-  );
-}
-
 export const JobProgressSchema = z.looseObject({
   phase: z.string().optional(),
   completed: z.number().optional(),
@@ -520,9 +533,7 @@ export const JobProgressSchema = z.looseObject({
   extra: z.record(z.string(), z.unknown()).optional(),
 });
 
-export type JobProgress = z.infer<typeof JobProgressSchema>;
-
-export const JobSummarySchema = z.object({
+const JobSummarySchema = z.object({
   id: z.string(),
   project_id: z.string().nullable(),
   schedule_id: z.string().nullable(),
@@ -549,7 +560,7 @@ export const JobSummarySchema = z.object({
 
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
-export const JobDetailSchema = JobSummarySchema;
+const JobDetailSchema = JobSummarySchema;
 export type JobDetail = z.infer<typeof JobDetailSchema>;
 
 export const JobsListResponseSchema = z.object({
@@ -559,10 +570,9 @@ export const JobsListResponseSchema = z.object({
 
 export type JobsListResponse = z.infer<typeof JobsListResponseSchema>;
 
-export const StepKindSchema = z.enum(['general', 'paid_submission', 'poll', 'finalize']);
-export type StepKind = z.infer<typeof StepKindSchema>;
+const StepKindSchema = z.enum(['general', 'paid_submission', 'poll', 'finalize']);
 
-export const JobStepSchema = z.object({
+const JobStepSchema = z.object({
   id: z.string(),
   job_id: z.string(),
   step_key: z.string(),
@@ -578,24 +588,24 @@ export const JobStepSchema = z.object({
 
 export type JobStep = z.infer<typeof JobStepSchema>;
 
-export const JobDetailResponseSchema = z.object({
+const JobDetailResponseSchema = z.object({
   job: JobDetailSchema,
   steps: z.array(JobStepSchema),
 });
 
 export type JobDetailResponse = z.infer<typeof JobDetailResponseSchema>;
 
-export const JobResponseSchema = z.object({
+const JobResponseSchema = z.object({
   job: JobDetailSchema,
 });
 
-export const ScheduleKindSchema = z.enum(['cron', 'interval']);
+const ScheduleKindSchema = z.enum(['cron', 'interval']);
 export type ScheduleKind = z.infer<typeof ScheduleKindSchema>;
 
-export const MisfirePolicySchema = z.enum(['coalesce_one', 'skip']);
+const MisfirePolicySchema = z.enum(['coalesce_one', 'skip']);
 export type MisfirePolicy = z.infer<typeof MisfirePolicySchema>;
 
-export const ScheduleSchema = z.object({
+const ScheduleSchema = z.object({
   id: z.string(),
   project_id: z.string().nullable(),
   name: z.string(),
@@ -617,11 +627,11 @@ export const ScheduleSchema = z.object({
 
 export type Schedule = z.infer<typeof ScheduleSchema>;
 
-export const SchedulesListResponseSchema = z.object({
+const SchedulesListResponseSchema = z.object({
   schedules: z.array(ScheduleSchema),
 });
 
-export const ScheduleResponseSchema = z.object({
+const ScheduleResponseSchema = z.object({
   schedule: ScheduleSchema,
 });
 
@@ -651,7 +661,7 @@ export interface UpdateScheduleInput {
   next_run_at?: string;
 }
 
-export const WatchdogReportSchema = z.object({
+const WatchdogReportSchema = z.object({
   lock_acquired: z.boolean(),
   reclaimed: z.number().int(),
   requeued: z.number().int(),
@@ -659,25 +669,21 @@ export const WatchdogReportSchema = z.object({
   cancelled: z.number().int(),
 });
 
-export type WatchdogReport = z.infer<typeof WatchdogReportSchema>;
-
-export const SchedulerTickReportSchema = z.object({
+const SchedulerTickReportSchema = z.object({
   lock_acquired: z.boolean(),
   schedules_due: z.number().int(),
   enqueued: z.number().int(),
   skipped: z.number().int(),
 });
 
-export type SchedulerTickReport = z.infer<typeof SchedulerTickReportSchema>;
-
-export const CronTickResponseSchema = z.object({
+const CronTickResponseSchema = z.object({
   watchdog: WatchdogReportSchema,
   scheduler: SchedulerTickReportSchema,
 });
 
 export type CronTickResponse = z.infer<typeof CronTickResponseSchema>;
 
-export const JobEventPayloadSchema = z.object({
+const JobEventPayloadSchema = z.object({
   job_id: z.string(),
   project_id: z.string().nullable(),
   job_type: z.string(),
@@ -693,10 +699,10 @@ export type JobEventPayload = z.infer<typeof JobEventPayloadSchema>;
 // Site Audit Schemas (exact camelCase Go JSON contract, Spec §7.1 & §7.2)
 // ---------------------------------------------------------------------------
 
-export const AuditStatusSchema = z.enum(['running', 'completed', 'failed', 'cancelled']);
+const AuditStatusSchema = z.enum(['running', 'completed', 'failed', 'cancelled']);
 export type AuditStatus = z.infer<typeof AuditStatusSchema>;
 
-export const AuditPhaseSchema = z.enum([
+const AuditPhaseSchema = z.enum([
   'start_probe',
   'discovery',
   'crawling',
@@ -708,7 +714,7 @@ export const AuditPhaseSchema = z.enum([
 ]);
 export type AuditPhase = z.infer<typeof AuditPhaseSchema>;
 
-export const AuditErrorCodeSchema = z.enum([
+const AuditErrorCodeSchema = z.enum([
   'step_timeout',
   'oom',
   'cpu_limit',
@@ -721,19 +727,19 @@ export const AuditErrorCodeSchema = z.enum([
 ]);
 export type AuditErrorCode = z.infer<typeof AuditErrorCodeSchema>;
 
-export const FetchClassSchema = z.enum(['ok', 'blocked', 'rate_limited', 'error']);
+const FetchClassSchema = z.enum(['ok', 'blocked', 'rate_limited', 'error']);
 export type FetchClass = z.infer<typeof FetchClassSchema>;
 
-export const IssueSeveritySchema = z.enum(['critical', 'warning', 'info']);
+const IssueSeveritySchema = z.enum(['critical', 'warning', 'info']);
 export type IssueSeverity = z.infer<typeof IssueSeveritySchema>;
 
-export const LighthouseStrategySchema = z.enum(['auto', 'none']);
+const LighthouseStrategySchema = z.enum(['auto', 'none']);
 export type LighthouseStrategy = z.infer<typeof LighthouseStrategySchema>;
 
-export const LinksSourceSchema = z.enum(['live', 'cache', 'counts_only']);
+const LinksSourceSchema = z.enum(['live', 'cache', 'counts_only']);
 export type LinksSource = z.infer<typeof LinksSourceSchema>;
 
-export const AuditCapabilitiesSchema = z.object({
+const AuditCapabilitiesSchema = z.object({
   canRenderJavaScript: z.boolean(),
   canStoreCrawlerAccess: z.boolean(),
   canRunLighthouse: z.boolean(),
@@ -742,7 +748,7 @@ export const AuditCapabilitiesSchema = z.object({
 });
 export type AuditCapabilities = z.infer<typeof AuditCapabilitiesSchema>;
 
-export const AuditConfigSchema = z.object({
+const AuditConfigSchema = z.object({
   maxPages: z.number().int(),
   lighthouseStrategy: z.string(),
   renderJavaScript: z.boolean(),
@@ -750,9 +756,8 @@ export const AuditConfigSchema = z.object({
   crawlerCredentialId: z.string().optional(),
   renderCreditCap: z.number().int().optional(),
 });
-export type AuditConfig = z.infer<typeof AuditConfigSchema>;
 
-export const CrawlThrottleStateSchema = z.object({
+const CrawlThrottleStateSchema = z.object({
   intervalMs: z.number().int(),
   nextRequestAt: z.number().int(),
   pausedUntil: z.number().int(),
@@ -761,9 +766,8 @@ export const CrawlThrottleStateSchema = z.object({
   served: z.number().int(),
   cooldownMs: z.number().int(),
 });
-export type CrawlThrottleState = z.infer<typeof CrawlThrottleStateSchema>;
 
-export const AuditSchema = z.object({
+const AuditSchema = z.object({
   id: z.string(),
   projectId: z.string(),
   jobId: z.string().nullable(),
@@ -786,7 +790,7 @@ export const AuditSchema = z.object({
 });
 export type Audit = z.infer<typeof AuditSchema>;
 
-export const AuditListItemSchema = z.object({
+const AuditListItemSchema = z.object({
   id: z.string(),
   projectId: z.string(),
   jobId: z.string().nullable(),
@@ -808,7 +812,7 @@ export const AuditListItemSchema = z.object({
 });
 export type AuditListItem = z.infer<typeof AuditListItemSchema>;
 
-export const ListAuditsResponseSchema = z.object({
+const ListAuditsResponseSchema = z.object({
   audits: z.array(AuditListItemSchema),
   totalCount: z.number().int(),
 });
@@ -822,7 +826,7 @@ export interface StartAuditInput {
   excludePaths?: string[];
 }
 
-export const StartAuditResponseSchema = z.object({
+const StartAuditResponseSchema = z.object({
   auditId: z.string(),
   jobId: z.string().nullable(),
   status: AuditStatusSchema,
@@ -830,22 +834,21 @@ export const StartAuditResponseSchema = z.object({
 });
 export type StartAuditResponse = z.infer<typeof StartAuditResponseSchema>;
 
-export const IssueGroupCountSchema = z.object({
+const IssueGroupCountSchema = z.object({
   issueType: z.string(),
   severity: IssueSeveritySchema,
   count: z.number().int(),
 });
 export type IssueGroupCount = z.infer<typeof IssueGroupCountSchema>;
 
-export const FetchClassCountsSchema = z.object({
+const FetchClassCountsSchema = z.object({
   ok: z.number().int(),
   blocked: z.number().int(),
   rate_limited: z.number().int(),
   error: z.number().int(),
 });
-export type FetchClassCounts = z.infer<typeof FetchClassCountsSchema>;
 
-export const AuditLighthouseResultSchema = z.object({
+const AuditLighthouseResultSchema = z.object({
   id: z.string(),
   auditId: z.string(),
   pageId: z.string(),
@@ -865,10 +868,10 @@ export const AuditLighthouseResultSchema = z.object({
 });
 export type AuditLighthouseResult = z.infer<typeof AuditLighthouseResultSchema>;
 
-export const LighthouseExportModeSchema = z.enum(['full', 'issues', 'category']);
+const LighthouseExportModeSchema = z.enum(['full', 'issues', 'category']);
 export type LighthouseExportMode = z.infer<typeof LighthouseExportModeSchema>;
 
-export const LighthouseCategorySchema = z.enum([
+const LighthouseCategorySchema = z.enum([
   'performance',
   'accessibility',
   'best-practices',
@@ -876,7 +879,7 @@ export const LighthouseCategorySchema = z.enum([
 ]);
 export type LighthouseCategory = z.infer<typeof LighthouseCategorySchema>;
 
-export const LighthouseExportIssueSchema = z.object({
+const LighthouseExportIssueSchema = z.object({
   category: z.string(),
   auditKey: z.string(),
   title: z.string(),
@@ -889,9 +892,8 @@ export const LighthouseExportIssueSchema = z.object({
   severity: z.string(),
   items: z.array(z.string()).nullable(),
 });
-export type LighthouseExportIssue = z.infer<typeof LighthouseExportIssueSchema>;
 
-export const LighthouseExportResponseSchema = z.object({
+const LighthouseExportResponseSchema = z.object({
   result: AuditLighthouseResultSchema,
   export: LighthouseExportModeSchema,
   category: z.string().optional(),
@@ -907,7 +909,7 @@ export interface LighthouseExportParams {
   category?: LighthouseCategory;
 }
 
-export const AuditSummarySchema = z.object({
+const AuditSummarySchema = z.object({
   audit: AuditSchema,
   pageCount: z.number().int(),
   issueCount: z.number().int(),
@@ -919,7 +921,7 @@ export const AuditSummarySchema = z.object({
 });
 export type AuditSummary = z.infer<typeof AuditSummarySchema>;
 
-export const AuditPageRowSchema = z.object({
+const AuditPageRowSchema = z.object({
   id: z.string(),
   url: z.string(),
   statusCode: z.number().int().nullable(),
@@ -940,13 +942,13 @@ export const AuditPageRowSchema = z.object({
 });
 export type AuditPageRow = z.infer<typeof AuditPageRowSchema>;
 
-export const ListAuditPagesResponseSchema = z.object({
+const ListAuditPagesResponseSchema = z.object({
   rows: z.array(AuditPageRowSchema),
   totalCount: z.number().int(),
 });
 export type ListAuditPagesResponse = z.infer<typeof ListAuditPagesResponseSchema>;
 
-export const AuditPageSchema = z.object({
+const AuditPageSchema = z.object({
   id: z.string(),
   auditId: z.string(),
   url: z.string(),
@@ -980,9 +982,8 @@ export const AuditPageSchema = z.object({
   fetchClass: FetchClassSchema,
   responseTimeMs: z.number().int().nullable(),
 });
-export type AuditPage = z.infer<typeof AuditPageSchema>;
 
-export const AuditIssueSchema = z.object({
+const AuditIssueSchema = z.object({
   id: z.string(),
   auditId: z.string(),
   pageId: z.string().nullable(),
@@ -993,13 +994,13 @@ export const AuditIssueSchema = z.object({
 });
 export type AuditIssue = z.infer<typeof AuditIssueSchema>;
 
-export const ListAuditIssuesResponseSchema = z.object({
+const ListAuditIssuesResponseSchema = z.object({
   rows: z.array(AuditIssueSchema),
   totalCount: z.number().int(),
 });
 export type ListAuditIssuesResponse = z.infer<typeof ListAuditIssuesResponseSchema>;
 
-export const AuditPageDetailSchema = z.object({
+const AuditPageDetailSchema = z.object({
   page: AuditPageSchema,
   issues: z.array(AuditIssueSchema),
   lighthouse: z.array(AuditLighthouseResultSchema),
@@ -1009,18 +1010,18 @@ export const AuditPageDetailSchema = z.object({
 });
 export type AuditPageDetail = z.infer<typeof AuditPageDetailSchema>;
 
-export const CancelAuditResponseSchema = z.object({
+const CancelAuditResponseSchema = z.object({
   auditId: z.string(),
   status: AuditStatusSchema,
 });
 export type CancelAuditResponse = z.infer<typeof CancelAuditResponseSchema>;
 
-export const DeleteAuditResponseSchema = z.object({
+const DeleteAuditResponseSchema = z.object({
   deleted: z.boolean(),
 });
 export type DeleteAuditResponse = z.infer<typeof DeleteAuditResponseSchema>;
 
-export const AuditRecentPageSchema = z.object({
+const AuditRecentPageSchema = z.object({
   url: z.string(),
   statusCode: z.number().int().nullable(),
   title: z.string().nullable(),
@@ -1029,7 +1030,7 @@ export const AuditRecentPageSchema = z.object({
 });
 export type AuditRecentPage = z.infer<typeof AuditRecentPageSchema>;
 
-export const AuditProgressEventSchema = z.object({
+const AuditProgressEventSchema = z.object({
   auditId: z.string(),
   projectId: z.string(),
   jobId: z.string().nullable(),
@@ -1088,13 +1089,13 @@ export interface AuditIssuesFilter {
 // Crawler Access Credentials (Spec 10/20 Section 5.1; secrets are write-only)
 // ---------------------------------------------------------------------------
 
-export const CrawlerCredentialProviderSchema = z.enum(['cookie']);
-export type CrawlerCredentialProvider = z.infer<typeof CrawlerCredentialProviderSchema>;
+const CrawlerCredentialProviderSchema = z.enum(['cookie']);
+type CrawlerCredentialProvider = z.infer<typeof CrawlerCredentialProviderSchema>;
 
 // The provider is parsed leniently: a database written before the cookie-only change can still
 // hold a non-cookie row, which the panel lists as a delete-only legacy credential instead of
 // failing the whole list. Writes stay restricted to CrawlerCredentialProviderSchema.
-export const CrawlerCredentialSummarySchema = z.object({
+const CrawlerCredentialSummarySchema = z.object({
   id: z.string(),
   projectId: z.string(),
   host: z.string(),
@@ -1104,23 +1105,23 @@ export const CrawlerCredentialSummarySchema = z.object({
 });
 export type CrawlerCredentialSummary = z.infer<typeof CrawlerCredentialSummarySchema>;
 
-export const ListCrawlerCredentialsResponseSchema = z.object({
+const ListCrawlerCredentialsResponseSchema = z.object({
   credentials: z.array(CrawlerCredentialSummarySchema),
 });
 export type ListCrawlerCredentialsResponse = z.infer<typeof ListCrawlerCredentialsResponseSchema>;
 
-export const CrawlerCredentialResponseSchema = z.object({
+const CrawlerCredentialResponseSchema = z.object({
   credential: CrawlerCredentialSummarySchema,
 });
 
-export const DeleteCrawlerCredentialResponseSchema = z.object({
+const DeleteCrawlerCredentialResponseSchema = z.object({
   deleted: z.boolean(),
 });
 export type DeleteCrawlerCredentialResponse = z.infer<
   typeof DeleteCrawlerCredentialResponseSchema
 >;
 
-export const CrawlerCredentialProblemSchema = z.object({
+const CrawlerCredentialProblemSchema = z.object({
   reason: z.enum(['expired']),
   host: z.string(),
 });
@@ -1206,18 +1207,6 @@ export async function listProjects(options?: {
   return res.projects;
 }
 
-export async function getProject(
-  projectId: string,
-  options?: { includeArchived?: boolean },
-): Promise<Project> {
-  const query = options?.includeArchived ? '?include_archived=true' : '';
-  const res = await apiFetch(
-    `/api/v1/projects/${encodeURIComponent(projectId)}${query}`,
-    ProjectResponseSchema,
-  );
-  return res.project;
-}
-
 export async function createProject(input: CreateProjectInput): Promise<Project> {
   const res = await apiFetch('/api/v1/projects', ProjectResponseSchema, {
     method: 'POST',
@@ -1285,27 +1274,6 @@ export async function scrapeOnboarding(input: {
   allow_js_fallback?: boolean;
 }): Promise<SiteReadResult> {
   return apiFetch('/api/v1/scrape/onboarding', SiteReadResultSchema, {
-    method: 'POST',
-    body: input,
-  });
-}
-
-export async function scrapeMapLinks(input: {
-  target: string;
-  limit?: number;
-}): Promise<MapLinksResult> {
-  return apiFetch('/api/v1/scrape/map-links', MapLinksResultSchema, {
-    method: 'POST',
-    body: input,
-  });
-}
-
-export async function scrapeReadPages(input: {
-  urls: string[];
-  max_pages?: number;
-  allow_js_fallback?: boolean;
-}): Promise<SiteReadResult> {
-  return apiFetch('/api/v1/scrape/read-pages', SiteReadResultSchema, {
     method: 'POST',
     body: input,
   });
@@ -1675,18 +1643,18 @@ export async function putCrawlerCredential(
     {
       method: 'PUT',
       body: input,
-      mapError: (status, error) => {
-        if (status !== 422) {
-          return undefined;
+      mapError: (err) => {
+        if (err.status !== 422) {
+          return err;
         }
-        const envelope = CrawlerCredentialProblemEnvelopeSchema.safeParse(error.raw);
+        const envelope = CrawlerCredentialProblemEnvelopeSchema.safeParse(err.body);
         if (!envelope.success) {
-          return undefined;
+          return err;
         }
         return new CrawlerCredentialProblemError(
-          status,
-          error.code,
-          error.message,
+          err.status,
+          err.code,
+          err.message,
           envelope.data.problem,
         );
       },
@@ -1711,12 +1679,10 @@ export async function deleteCrawlerCredential(
 // ---------------------------------------------------------------------------
 
 export const SpendLedgerProviderSchema = z.enum(['dataforseo', 'openrouter']);
-export type SpendLedgerProvider = z.infer<typeof SpendLedgerProviderSchema>;
 
-export const SpendLedgerChannelSchema = z.enum(['paid', 'free']);
-export type SpendLedgerChannel = z.infer<typeof SpendLedgerChannelSchema>;
+const SpendLedgerChannelSchema = z.enum(['paid', 'free']);
 
-export const SpendLedgerEntrySchema = z.object({
+const SpendLedgerEntrySchema = z.object({
   id: z.string(),
   project_id: z.string().nullable(),
   provider: SpendLedgerProviderSchema,
@@ -1738,27 +1704,23 @@ export const DataForSEOReadinessSchema = z.object({
   configured: z.boolean(),
   mode: z.enum(['direct', 'none']),
 });
-export type DataForSEOReadiness = z.infer<typeof DataForSEOReadinessSchema>;
 
-export const OpenRouterReadinessSchema = z.object({
+const OpenRouterReadinessSchema = z.object({
   configured: z.boolean(),
   base_url: z.string(),
   model: z.string(),
 });
-export type OpenRouterReadiness = z.infer<typeof OpenRouterReadinessSchema>;
 
-export const ProviderReadinessSchema = z.object({
+const ProviderReadinessSchema = z.object({
   dataforseo: DataForSEOReadinessSchema,
   openrouter: OpenRouterReadinessSchema,
 });
-export type ProviderReadiness = z.infer<typeof ProviderReadinessSchema>;
 
-export const ProviderSpend30dSchema = z.object({
+const ProviderSpend30dSchema = z.object({
   provider: z.string(),
   spend_usd: z.number(),
   call_count: z.number().int(),
 });
-export type ProviderSpend30d = z.infer<typeof ProviderSpend30dSchema>;
 
 export const BudgetSummaryResponseSchema = z.object({
   utc_day: z.string(),
@@ -1790,7 +1752,7 @@ export const ExternalBalanceResponseSchema = z.object({
 });
 export type ExternalBalanceResponse = z.infer<typeof ExternalBalanceResponseSchema>;
 
-export const ConnectivityCheckResultSchema = z.object({
+const ConnectivityCheckResultSchema = z.object({
   provider: z.string(),
   configured: z.boolean(),
   ok: z.boolean(),
@@ -1856,7 +1818,7 @@ export async function runExternalCheck(
 // AI Search Visibility Prompt Tracking Schemas & API Helpers (17 Endpoints)
 // ---------------------------------------------------------------------------
 
-export const AIVisEngineSchema = z.enum([
+const AIVisEngineSchema = z.enum([
   'chatgpt',
   'gemini',
   'google_ai_overview',
@@ -1866,47 +1828,44 @@ export const AIVisEngineSchema = z.enum([
 ]);
 export type AIVisEngine = z.infer<typeof AIVisEngineSchema>;
 
-export const AIVisScheduleIntervalSchema = z.enum(['daily', 'weekly', 'monthly']);
+const AIVisScheduleIntervalSchema = z.enum(['daily', 'weekly', 'monthly']);
 export type AIVisScheduleInterval = z.infer<typeof AIVisScheduleIntervalSchema>;
 
-export const AIVisRunTriggerSchema = z.enum(['manual', 'baseline', 'scheduled']);
-export type AIVisRunTrigger = z.infer<typeof AIVisRunTriggerSchema>;
+const AIVisRunTriggerSchema = z.enum(['manual', 'baseline', 'scheduled']);
 
-export const AIVisRunStatusSchema = z.enum(['queued', 'running', 'completed', 'partial', 'failed']);
-export type AIVisRunStatus = z.infer<typeof AIVisRunStatusSchema>;
+const AIVisRunStatusSchema = z.enum(['queued', 'running', 'completed', 'partial', 'failed']);
 
-export const AIVisBrandedFilterSchema = z.enum(['neutral', 'branded', 'all']);
+const AIVisBrandedFilterSchema = z.enum(['neutral', 'branded', 'all']);
 export type AIVisBrandedFilter = z.infer<typeof AIVisBrandedFilterSchema>;
 
-export const AIVisSourceGroupBySchema = z.enum(['url', 'domain']);
+const AIVisSourceGroupBySchema = z.enum(['url', 'domain']);
 export type AIVisSourceGroupBy = z.infer<typeof AIVisSourceGroupBySchema>;
 
-export const AIVisSourceOwnershipSchema = z.enum(['all', 'own', 'competitor', 'other']);
+const AIVisSourceOwnershipSchema = z.enum(['all', 'own', 'competitor', 'other']);
 export type AIVisSourceOwnership = z.infer<typeof AIVisSourceOwnershipSchema>;
 
-export const AIVisComparisonStatusSchema = z.enum([
+const AIVisComparisonStatusSchema = z.enum([
   'comparable',
   'incomplete',
   'scope_changed',
   'no_previous',
   'no_data',
 ]);
-export type AIVisComparisonStatus = z.infer<typeof AIVisComparisonStatusSchema>;
 
-export const AIVisTextSpanSchema = z.object({
+const AIVisTextSpanSchema = z.object({
   start: z.number().int(),
   end: z.number().int(),
 });
 export type AIVisTextSpan = z.infer<typeof AIVisTextSpanSchema>;
 
-export const AIVisTrackerCompetitorSchema = z.object({
+const AIVisTrackerCompetitorSchema = z.object({
   name: z.string(),
   domain: z.string(),
   aliases: z.array(z.string()).optional(),
 });
 export type AIVisTrackerCompetitor = z.infer<typeof AIVisTrackerCompetitorSchema>;
 
-export const AIVisTrackerSchema = z.object({
+const AIVisTrackerSchema = z.object({
   id: z.string(),
   project_id: z.string(),
   target_brand_name: z.string().nullable().optional(),
@@ -1925,9 +1884,8 @@ export const AIVisTrackerSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
 });
-export type AIVisTracker = z.infer<typeof AIVisTrackerSchema>;
 
-export const AIVisPromptViewSchema = z.object({
+const AIVisPromptViewSchema = z.object({
   id: z.string(),
   topic: z.string(),
   text: z.string(),
@@ -1940,15 +1898,14 @@ export const AIVisPromptViewSchema = z.object({
 });
 export type AIVisPromptView = z.infer<typeof AIVisPromptViewSchema>;
 
-export const AIVisBrandViewSchema = z.object({
+const AIVisBrandViewSchema = z.object({
   name: z.string(),
   domain: z.string(),
   aliases: z.array(z.string()).optional(),
   is_target: z.boolean(),
 });
-export type AIVisBrandView = z.infer<typeof AIVisBrandViewSchema>;
 
-export const AIVisEngineCapabilitySchema = z.object({
+const AIVisEngineCapabilitySchema = z.object({
   engine: AIVisEngineSchema,
   track: z.string(),
   scheduled_cost_usd: z.number(),
@@ -1957,16 +1914,15 @@ export const AIVisEngineCapabilitySchema = z.object({
 });
 export type AIVisEngineCapability = z.infer<typeof AIVisEngineCapabilitySchema>;
 
-export const AIVisEngineRunCountsSchema = z.object({
+const AIVisEngineRunCountsSchema = z.object({
   expected: z.number().int(),
   answered: z.number().int(),
   no_answer: z.number().int(),
   failed: z.number().int(),
   pending: z.number().int(),
 });
-export type AIVisEngineRunCounts = z.infer<typeof AIVisEngineRunCountsSchema>;
 
-export const AIVisRunViewSchema = z.object({
+const AIVisRunViewSchema = z.object({
   id: z.string(),
   project_id: z.string(),
   tracker_id: z.string(),
@@ -2006,7 +1962,7 @@ export const AIVisTrackerStateSchema = z.object({
 });
 export type AIVisTrackerState = z.infer<typeof AIVisTrackerStateSchema>;
 
-export interface AIVisPromptPatchItem {
+interface AIVisPromptPatchItem {
   id?: string;
   text: string;
   topic?: string;
@@ -2045,7 +2001,7 @@ export interface GenerateAIVisPromptsInput {
   max_cost_usd?: number;
 }
 
-export const GenerateAIVisPromptsResponseSchema = z.object({
+const GenerateAIVisPromptsResponseSchema = z.object({
   topic: z.string(),
   prompts: z.array(z.string()),
   estimated_cost_usd: z.number().optional(),
@@ -2053,7 +2009,7 @@ export const GenerateAIVisPromptsResponseSchema = z.object({
 });
 export type GenerateAIVisPromptsResponse = z.infer<typeof GenerateAIVisPromptsResponseSchema>;
 
-export interface AIVisScheduleTimeInput {
+interface AIVisScheduleTimeInput {
   hour: number;
   minute: number;
   weekday?: number;
@@ -2066,7 +2022,7 @@ export interface SetAIVisScheduleInput {
   schedule_time?: AIVisScheduleTimeInput;
 }
 
-export const SetAIVisScheduleResponseSchema = z.object({
+const SetAIVisScheduleResponseSchema = z.object({
   state: AIVisTrackerStateSchema,
   baseline_run: AIVisRunViewSchema.nullable(),
 });
@@ -2081,7 +2037,7 @@ export const ImportAIVisPromptsResponseSchema = z.object({
 });
 export type ImportAIVisPromptsResponse = z.infer<typeof ImportAIVisPromptsResponseSchema>;
 
-export interface AIVisTrackerPatchInput {
+interface AIVisTrackerPatchInput {
   engines?: AIVisEngine[];
   country_code?: string;
   location_code?: number;
@@ -2097,7 +2053,7 @@ export interface EstimateAIVisCostInput {
   prompt_ids?: string[];
 }
 
-export const AIVisCostEstimateSchema = z.object({
+const AIVisCostEstimateSchema = z.object({
   prompt_count: z.number().int(),
   engine_count: z.number().int(),
   observations: z.number().int(),
@@ -2129,25 +2085,19 @@ export const RunAIVisCheckResponseSchema = z.object({
 });
 export type RunAIVisCheckResponse = z.infer<typeof RunAIVisCheckResponseSchema>;
 
-export const ListAIVisRunsResponseSchema = z.object({
-  runs: z.array(AIVisRunViewSchema),
-});
-export type ListAIVisRunsResponse = z.infer<typeof ListAIVisRunsResponseSchema>;
-
 export const GetAIVisRunResponseSchema = z.object({
   run: AIVisRunViewSchema,
 });
 export type GetAIVisRunResponse = z.infer<typeof GetAIVisRunResponseSchema>;
 
-export const AIVisEvaluatorMetaSchema = z.object({
+const AIVisEvaluatorMetaSchema = z.object({
   evaluator_mode: z.string().optional(),
   provider_version: z.string().optional(),
   latency_ms: z.number().int().optional(),
   degraded: z.boolean().optional(),
 });
-export type AIVisEvaluatorMeta = z.infer<typeof AIVisEvaluatorMetaSchema>;
 
-export const AIVisBrandSummarySchema = z.object({
+const AIVisBrandSummarySchema = z.object({
   brand_name: z.string(),
   brand_domain: z.string(),
   is_target_brand: z.boolean(),
@@ -2162,7 +2112,7 @@ export const AIVisBrandSummarySchema = z.object({
 });
 export type AIVisBrandSummary = z.infer<typeof AIVisBrandSummarySchema>;
 
-export const AIVisCoverageViewSchema = z.object({
+const AIVisCoverageViewSchema = z.object({
   expected: z.number().int(),
   answered: z.number().int(),
   no_answer: z.number().int(),
@@ -2170,9 +2120,8 @@ export const AIVisCoverageViewSchema = z.object({
   pending: z.number().int(),
   coverage_rate: z.number(),
 });
-export type AIVisCoverageView = z.infer<typeof AIVisCoverageViewSchema>;
 
-export const AIVisBrandMatchViewSchema = z.object({
+const AIVisBrandMatchViewSchema = z.object({
   brand_name: z.string(),
   brand_domain: z.string(),
   is_target_brand: z.boolean(),
@@ -2186,7 +2135,7 @@ export const AIVisBrandMatchViewSchema = z.object({
 });
 export type AIVisBrandMatchView = z.infer<typeof AIVisBrandMatchViewSchema>;
 
-export const AIVisObservationRowSchema = z.object({
+const AIVisObservationRowSchema = z.object({
   id: z.string(),
   run_id: z.string(),
   prompt_id: z.string(),
@@ -2214,7 +2163,7 @@ export const AIVisObservationRowSchema = z.object({
 });
 export type AIVisObservationRow = z.infer<typeof AIVisObservationRowSchema>;
 
-export const AIVisAppliedResultsFiltersSchema = z.object({
+const AIVisAppliedResultsFiltersSchema = z.object({
   run_id: z.string().nullable().optional(),
   topic: z.string().optional(),
   engines: z.array(AIVisEngineSchema).optional(),
@@ -2225,7 +2174,6 @@ export const AIVisAppliedResultsFiltersSchema = z.object({
   limit: z.number().int(),
   offset: z.number().int(),
 });
-export type AIVisAppliedResultsFilters = z.infer<typeof AIVisAppliedResultsFiltersSchema>;
 
 export const AIVisResultsResponseSchema = z.object({
   run_id: z.string().nullable(),
@@ -2241,7 +2189,7 @@ export const AIVisResultsResponseSchema = z.object({
 });
 export type AIVisResultsResponse = z.infer<typeof AIVisResultsResponseSchema>;
 
-export const AIVisSourceViewSchema = z.object({
+const AIVisSourceViewSchema = z.object({
   id: z.string(),
   url: z.string(),
   domain: z.string(),
@@ -2250,7 +2198,6 @@ export const AIVisSourceViewSchema = z.object({
   source_origin: z.string(),
   ownership: z.string().optional(),
 });
-export type AIVisSourceView = z.infer<typeof AIVisSourceViewSchema>;
 
 export const AIVisAnswerDetailResponseSchema = z.object({
   observation: AIVisObservationRowSchema,
@@ -2265,7 +2212,7 @@ export const AIVisAnswerDetailResponseSchema = z.object({
 });
 export type AIVisAnswerDetailResponse = z.infer<typeof AIVisAnswerDetailResponseSchema>;
 
-export const AIVisAggregatedSourceRowSchema = z.object({
+const AIVisAggregatedSourceRowSchema = z.object({
   url: z.string().nullable().optional(),
   domain: z.string(),
   title: z.string().nullable().optional(),
@@ -2278,7 +2225,6 @@ export const AIVisAggregatedSourceRowSchema = z.object({
   avg_rank: z.number(),
   supporting_observation_ids: z.array(z.string()),
 });
-export type AIVisAggregatedSourceRow = z.infer<typeof AIVisAggregatedSourceRowSchema>;
 
 export const AIVisSourcesResponseSchema = z.object({
   run_id: z.string().nullable(),
@@ -2292,7 +2238,7 @@ export const AIVisSourcesResponseSchema = z.object({
 });
 export type AIVisSourcesResponse = z.infer<typeof AIVisSourcesResponseSchema>;
 
-export const AIVisTrendPeriodSchema = z.object({
+const AIVisTrendPeriodSchema = z.object({
   runs: z.number().int(),
   expected: z.number().int(),
   answered: z.number().int(),
@@ -2304,16 +2250,15 @@ export const AIVisTrendPeriodSchema = z.object({
   from: z.string(),
   to: z.string(),
 });
-export type AIVisTrendPeriod = z.infer<typeof AIVisTrendPeriodSchema>;
 
-export const AIVisTrendMetricSchema = z.object({
+const AIVisTrendMetricSchema = z.object({
   current: z.number().nullable(),
   previous: z.number().nullable(),
   change: z.number().nullable(),
 });
 export type AIVisTrendMetric = z.infer<typeof AIVisTrendMetricSchema>;
 
-export const AIVisEngineTrendSchema = z.object({
+const AIVisEngineTrendSchema = z.object({
   engine: AIVisEngineSchema,
   comparison: AIVisComparisonStatusSchema,
   current_coverage: z.number(),
@@ -2322,9 +2267,8 @@ export const AIVisEngineTrendSchema = z.object({
   mentions: AIVisTrendMetricSchema,
   citations: AIVisTrendMetricSchema,
 });
-export type AIVisEngineTrend = z.infer<typeof AIVisEngineTrendSchema>;
 
-export const AIVisTrendRunPointSchema = z.object({
+const AIVisTrendRunPointSchema = z.object({
   run_id: z.string(),
   created_at: z.string(),
   status: z.string(),
@@ -2333,7 +2277,6 @@ export const AIVisTrendRunPointSchema = z.object({
   mention_rate: z.number().nullable(),
   citation_rate: z.number().nullable(),
 });
-export type AIVisTrendRunPoint = z.infer<typeof AIVisTrendRunPointSchema>;
 
 export const AIVisTrendResponseSchema = z.object({
   days: z.number().int(),
@@ -2349,7 +2292,7 @@ export const AIVisTrendResponseSchema = z.object({
 });
 export type AIVisTrendResponse = z.infer<typeof AIVisTrendResponseSchema>;
 
-export interface AIVisBrandSpecInput {
+interface AIVisBrandSpecInput {
   name: string;
   domain: string;
   aliases?: string[];
@@ -2360,7 +2303,7 @@ export interface ReEvaluateAIVisRunInput {
   brand_specs?: AIVisBrandSpecInput[];
 }
 
-export const ReEvaluateAIVisRunResponseSchema = z.object({
+const ReEvaluateAIVisRunResponseSchema = z.object({
   run: AIVisRunViewSchema,
   evaluated_observations: z.number().int(),
   summaries: z.array(AIVisBrandSummarySchema).optional(),
@@ -2389,7 +2332,7 @@ export const AIVisExportMetadataSchema = z.object({
 });
 export type AIVisExportMetadata = z.infer<typeof AIVisExportMetadataSchema>;
 
-export const AIVisProgressEventSchema = z.object({
+const AIVisProgressEventSchema = z.object({
   project_id: z.string(),
   run_id: z.string(),
   job_id: z.string(),
@@ -2538,25 +2481,6 @@ export async function startAIVisRun(
   });
 }
 
-export async function listAIVisRuns(
-  projectId: string,
-  limit?: number,
-): Promise<ListAIVisRunsResponse> {
-  const base = `${aiVisBase(projectId)}/runs`;
-  const url = limit !== undefined ? `${base}?limit=${encodeURIComponent(String(limit))}` : base;
-  return apiFetch(url, ListAIVisRunsResponseSchema);
-}
-
-export async function fetchAIVisRun(
-  projectId: string,
-  runId: string,
-): Promise<GetAIVisRunResponse> {
-  return apiFetch(
-    `${aiVisBase(projectId)}/runs/${encodeURIComponent(runId)}`,
-    GetAIVisRunResponseSchema,
-  );
-}
-
 export async function reEvaluateAIVisRun(
   projectId: string,
   runId: string,
@@ -2642,22 +2566,496 @@ export async function downloadAIVisExport(
 }
 
 // ---------------------------------------------------------------------------
+// Organic Rank Tracking Schemas & API Helpers (Wave 30 Spec 4.1, 4.2)
+// ---------------------------------------------------------------------------
+
+const RankDevicesSchema = z.enum(['both', 'desktop', 'mobile']);
+export type RankDevices = z.infer<typeof RankDevicesSchema>;
+
+const RankDeviceSchema = z.enum(['desktop', 'mobile']);
+export type RankDevice = z.infer<typeof RankDeviceSchema>;
+
+const RankScheduleIntervalSchema = z.enum(['manual', 'daily', 'weekly', 'monthly']);
+export type RankScheduleInterval = z.infer<typeof RankScheduleIntervalSchema>;
+
+const RankComparePeriodSchema = z.enum(['1d', '7d', '30d', '90d']);
+export type RankComparePeriod = z.infer<typeof RankComparePeriodSchema>;
+
+export const RankRunStateSchema = z.enum([
+  'pending',
+  'running',
+  'completed',
+  'partial',
+  'failed',
+  'cancelled',
+]);
+
+const RankConfigSchema = z.object({
+  id: z.string(),
+  project_id: z.string(),
+  domain: z.string(),
+  country_code: z.string(),
+  location_code: z.number().int(),
+  language_code: z.string(),
+  location_name: z.string().nullable(),
+  devices: RankDevicesSchema,
+  serp_depth: z.number().int(),
+  schedule_interval: RankScheduleIntervalSchema,
+  schedule_id: z.string().nullable(),
+  schedule_timezone: z.string(),
+  cron_expr: z.string().nullable(),
+  is_active: z.boolean(),
+  last_successful_run_at: z.string().nullable(),
+  next_check_at: z.string().nullable(),
+  last_skip_reason: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type RankConfig = z.infer<typeof RankConfigSchema>;
+
+const RankConfigSummarySchema = RankConfigSchema.extend({
+  keyword_count: z.number().int(),
+});
+export type RankConfigSummary = z.infer<typeof RankConfigSummarySchema>;
+
+const RankRunStatusSchema = z.object({
+  id: z.string(),
+  job_id: z.string().nullable(),
+  trigger: z.string(),
+  status: RankRunStateSchema,
+  keywords_total: z.number().int(),
+  keywords_checked: z.number().int(),
+  keyword_count: z.number().int(),
+  estimated_cost_usd: z.number(),
+  actual_cost_usd: z.number(),
+  error_message: z.string().nullable(),
+  started_at: z.string(),
+  completed_at: z.string().nullable(),
+  last_successful_run_at: z.string().nullable(),
+  last_run_completed_at: z.string().nullable(),
+  last_run_incomplete: z.boolean(),
+  is_delayed: z.boolean(),
+  maybe_stale: z.boolean(),
+  stale_reason: z.string().nullable(),
+});
+export type RankRunStatus = z.infer<typeof RankRunStatusSchema>;
+
+const RankResultRowSchema = z.object({
+  keyword_id: z.string(),
+  keyword: z.string(),
+  match_case: z.boolean(),
+  device: RankDeviceSchema,
+  position: z.number().int().nullable(),
+  previous_position: z.number().int().nullable(),
+  delta: z.number().int().nullable(),
+  url: z.string().nullable(),
+  serp_features: z.array(z.string()),
+  checked_at: z.string().nullable(),
+  pinned_at: z.string().nullable(),
+  search_volume: z.number().int().nullable(),
+  keyword_difficulty: z.number().int().nullable(),
+  cpc: z.number().nullable(),
+  google_serp_url: z.string(),
+});
+export type RankResultRow = z.infer<typeof RankResultRowSchema>;
+
+export const RankLatestResultsSchema = z.object({
+  config: RankConfigSchema,
+  compare_period: RankComparePeriodSchema,
+  run: RankRunStatusSchema.nullable(),
+  rows: z.array(RankResultRowSchema),
+});
+export type RankLatestResults = z.infer<typeof RankLatestResultsSchema>;
+
+export const RankCostEstimateSchema = z.object({
+  estimated_cost_usd: z.number(),
+  estimated_cost_credits: z.number().int(),
+  keyword_count: z.number().int(),
+  devices_count: z.number().int(),
+  total_tasks: z.number().int(),
+  max_reads: z.number().int(),
+  monthly_projection_usd: z.number().optional(),
+});
+export type RankCostEstimate = z.infer<typeof RankCostEstimateSchema>;
+
+const RankTrendPointSchema = z.object({
+  run_id: z.string(),
+  checked_at: z.string(),
+  keywords_total: z.number().int(),
+  top3: z.number().int(),
+  top4to10: z.number().int(),
+  top11to20: z.number().int(),
+  not_ranking: z.number().int(),
+  not_checked: z.number().int(),
+});
+export type RankTrendPoint = z.infer<typeof RankTrendPointSchema>;
+
+export const RankTrendSchema = z.object({
+  points: z.array(RankTrendPointSchema),
+});
+export type RankTrend = z.infer<typeof RankTrendSchema>;
+
+export const RankMatrixSchema = z.object({
+  device: RankDeviceSchema,
+  runs: z.array(z.object({ run_id: z.string(), checked_at: z.string() })),
+  keywords: z.array(
+    z.object({ keyword_id: z.string(), keyword: z.string(), removed: z.boolean() }),
+  ),
+  cells: z.array(
+    z.object({
+      run_id: z.string(),
+      checked_at: z.string(),
+      keyword_id: z.string(),
+      position: z.number().int().nullable(),
+      checked: z.boolean(),
+    }),
+  ),
+});
+export type RankMatrix = z.infer<typeof RankMatrixSchema>;
+
+export const RankKeywordHistorySchema = z.object({
+  keyword_id: z.string(),
+  points: z.array(
+    z.object({
+      device: RankDeviceSchema,
+      checked_at: z.string(),
+      position: z.number().int().nullable(),
+      url: z.string().nullable(),
+    }),
+  ),
+});
+export type RankKeywordHistory = z.infer<typeof RankKeywordHistorySchema>;
+
+/**
+ * The rank.progress phases the backend publishes (Spec 4.2, D21): r2_plan,
+ * r2_post, r2_poll and drop_misses publish r2_retry, finalize publishes the
+ * terminal run status, and cancelled is additive.
+ */
+const RankProgressPhaseSchema = z.enum([
+  'prepare',
+  'r1_post',
+  'r1_poll',
+  'r2_retry',
+  'goto_unwrap',
+  'completed',
+  'partial',
+  'failed',
+  'cancelled',
+]);
+
+export const RANK_TERMINAL_PHASES: readonly string[] = ['completed', 'partial', 'failed', 'cancelled'];
+
+const RankProgressEventSchema = z.object({
+  project_id: z.string(),
+  config_id: z.string(),
+  run_id: z.string(),
+  job_id: z.string(),
+  // A phase outside the D21 set still parses, so a newer backend never breaks the stream.
+  phase: z.union([RankProgressPhaseSchema, z.string().min(1)]),
+  keywords_checked: z.number().int(),
+  keywords_total: z.number().int(),
+  pending_tasks: z.number().int(),
+  stragglers_carried: z.number().int(),
+  poll_round: z.number().int(),
+  next_poll_at: z.string().nullable(),
+});
+export type RankProgressEvent = z.infer<typeof RankProgressEventSchema>;
+
+export const RankConfigsResponseSchema = z.object({
+  configs: z.array(RankConfigSummarySchema),
+});
+export type RankConfigsResponse = z.infer<typeof RankConfigsResponseSchema>;
+
+export const RankConfigResponseSchema = z.object({
+  config: RankConfigSchema,
+});
+export type RankConfigResponse = z.infer<typeof RankConfigResponseSchema>;
+
+const RankDeleteConfigResponseSchema = z.object({
+  archived: z.boolean(),
+  deleted: z.boolean(),
+  id: z.string(),
+});
+export type RankDeleteConfigResponse = z.infer<typeof RankDeleteConfigResponseSchema>;
+
+export const RankAddKeywordsResponseSchema = z.object({
+  added: z.number().int(),
+  added_ids: z.array(z.string()),
+  over_limit: z.object({ limit: z.number().int(), not_added: z.number().int() }).optional(),
+});
+export type RankAddKeywordsResponse = z.infer<typeof RankAddKeywordsResponseSchema>;
+
+export const RankRemoveKeywordsResponseSchema = z.object({
+  removed: z.number().int(),
+  removed_ids: z.array(z.string()),
+});
+export type RankRemoveKeywordsResponse = z.infer<typeof RankRemoveKeywordsResponseSchema>;
+
+export const RankPinKeywordsResponseSchema = z.object({
+  updated: z.number().int(),
+});
+export type RankPinKeywordsResponse = z.infer<typeof RankPinKeywordsResponseSchema>;
+
+const RankRefreshMetricsResponseSchema = z.object({
+  updated: z.number().int(),
+  missing: z.number().int(),
+  degraded: z.boolean(),
+});
+export type RankRefreshMetricsResponse = z.infer<typeof RankRefreshMetricsResponseSchema>;
+
+export const RankTriggerRunResponseSchema = z.object({
+  ok: z.literal(true),
+  run_id: z.string(),
+  job_id: z.string(),
+  estimated_cost_usd: z.number(),
+});
+export type RankTriggerRunResponse = z.infer<typeof RankTriggerRunResponseSchema>;
+
+interface RankScheduleTimeInput {
+  weekday?: number;
+  hour: number;
+  minute: number;
+  timezone: string;
+}
+
+export interface CreateRankConfigInput {
+  domain: string;
+  country_code?: string;
+  location_code?: number;
+  language_code?: string;
+  location_name?: string;
+  devices?: RankDevices;
+  serp_depth?: number;
+  schedule_interval?: RankScheduleInterval;
+  schedule_time?: RankScheduleTimeInput;
+}
+
+export type UpdateRankConfigInput = Partial<CreateRankConfigInput> & { is_active?: boolean };
+
+export interface AddRankKeywordsInput {
+  keywords: string[];
+  match_case?: boolean;
+}
+
+export interface RankKeywordSubsetInput {
+  keyword_ids?: string[];
+  max_cost_usd?: number;
+}
+
+export interface EstimateRankCheckInput {
+  additional_keywords?: string[];
+  keyword_ids?: string[];
+}
+
+/**
+ * TanStack Query keys for rank tracking. Every key carries each identity that
+ * changes its payload; everything config-scoped sits under config(), so one
+ * invalidation of ['rank', projectId, configId] refreshes the whole workbench.
+ * The estimate and live-progress keys sit outside that prefix on purpose: an
+ * SSE refresh must not re-post an estimate or wipe the live pill.
+ */
+export const rankQueryKeys = {
+  all: (projectId: string) => ['rank', projectId] as const,
+  configs: (projectId: string) => ['rank', projectId, 'configs'] as const,
+  config: (projectId: string, configId: string) => ['rank', projectId, configId] as const,
+  keywords: (projectId: string, configId: string) =>
+    ['rank', projectId, configId, 'keywords'] as const,
+  resultsAll: (projectId: string, configId: string) =>
+    ['rank', projectId, configId, 'results'] as const,
+  results: (projectId: string, configId: string, compare: RankComparePeriod) =>
+    ['rank', projectId, configId, 'results', compare] as const,
+  runsAll: (projectId: string, configId: string) => ['rank', projectId, configId, 'runs'] as const,
+  trend: (projectId: string, configId: string, device: RankDevice, sinceDays: number) =>
+    ['rank', projectId, configId, 'trend', device, sinceDays] as const,
+  matrix: (projectId: string, configId: string, device: RankDevice, runLimit: number) =>
+    ['rank', projectId, configId, 'matrix', device, runLimit] as const,
+  history: (projectId: string, configId: string, keywordId: string, sinceDays: number) =>
+    ['rank', projectId, configId, 'history', keywordId, sinceDays] as const,
+  estimate: (projectId: string, configId: string) =>
+    ['rank', projectId, 'estimate', configId] as const,
+  liveProgress: (projectId: string, configId: string) =>
+    ['rank', projectId, 'live-progress', configId] as const,
+};
+
+function rankBase(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/rank`;
+}
+
+function rankConfigBase(projectId: string, configId: string): string {
+  return `${rankBase(projectId)}/configs/${encodeURIComponent(configId)}`;
+}
+
+export async function fetchRankConfigs(projectId: string): Promise<RankConfigsResponse> {
+  return apiFetch(`${rankBase(projectId)}/configs`, RankConfigsResponseSchema);
+}
+
+export async function createRankConfig(
+  projectId: string,
+  input: CreateRankConfigInput,
+): Promise<RankConfigResponse> {
+  return apiFetch(`${rankBase(projectId)}/configs`, RankConfigResponseSchema, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export async function updateRankConfig(
+  projectId: string,
+  configId: string,
+  input: UpdateRankConfigInput,
+): Promise<RankConfigResponse> {
+  return apiFetch(rankConfigBase(projectId, configId), RankConfigResponseSchema, {
+    method: 'PATCH',
+    body: input,
+  });
+}
+
+export async function deleteRankConfig(
+  projectId: string,
+  configId: string,
+  options: { permanent?: boolean } = {},
+): Promise<RankDeleteConfigResponse> {
+  const search = options.permanent ? '?permanent=true' : '';
+  return apiFetch(`${rankConfigBase(projectId, configId)}${search}`, RankDeleteConfigResponseSchema, {
+    method: 'DELETE',
+  });
+}
+
+export async function addRankKeywords(
+  projectId: string,
+  configId: string,
+  input: AddRankKeywordsInput,
+): Promise<RankAddKeywordsResponse> {
+  return apiFetch(`${rankConfigBase(projectId, configId)}/keywords`, RankAddKeywordsResponseSchema, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export async function removeRankKeywords(
+  projectId: string,
+  configId: string,
+  keywordIds: string[],
+): Promise<RankRemoveKeywordsResponse> {
+  return apiFetch(
+    `${rankConfigBase(projectId, configId)}/keywords`,
+    RankRemoveKeywordsResponseSchema,
+    { method: 'DELETE', body: { keyword_ids: keywordIds } },
+  );
+}
+
+export async function pinRankKeywords(
+  projectId: string,
+  configId: string,
+  keywordIds: string[],
+  pinned: boolean,
+): Promise<RankPinKeywordsResponse> {
+  return apiFetch(
+    `${rankConfigBase(projectId, configId)}/keywords/pin`,
+    RankPinKeywordsResponseSchema,
+    { method: 'PATCH', body: { keyword_ids: keywordIds, pinned } },
+  );
+}
+
+export async function refreshRankMetrics(
+  projectId: string,
+  configId: string,
+  input: RankKeywordSubsetInput = {},
+): Promise<RankRefreshMetricsResponse> {
+  return apiFetch(
+    `${rankConfigBase(projectId, configId)}/refresh-metrics`,
+    RankRefreshMetricsResponseSchema,
+    { method: 'POST', body: input },
+  );
+}
+
+export async function estimateRankCheck(
+  projectId: string,
+  configId: string,
+  input: EstimateRankCheckInput = {},
+): Promise<RankCostEstimate> {
+  return apiFetch(`${rankConfigBase(projectId, configId)}/estimate`, RankCostEstimateSchema, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export async function triggerRankRun(
+  projectId: string,
+  configId: string,
+  input: RankKeywordSubsetInput = {},
+): Promise<RankTriggerRunResponse> {
+  return apiFetch(`${rankConfigBase(projectId, configId)}/runs`, RankTriggerRunResponseSchema, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export async function fetchRankResults(
+  projectId: string,
+  configId: string,
+  compare: RankComparePeriod,
+): Promise<RankLatestResults> {
+  const params = new URLSearchParams({ compare });
+  return apiFetch(
+    `${rankConfigBase(projectId, configId)}/results?${params.toString()}`,
+    RankLatestResultsSchema,
+  );
+}
+
+export async function fetchRankTrend(
+  projectId: string,
+  configId: string,
+  device: RankDevice,
+  sinceDays: number,
+): Promise<RankTrend> {
+  const params = new URLSearchParams({ device, since_days: String(sinceDays) });
+  return apiFetch(`${rankConfigBase(projectId, configId)}/trend?${params.toString()}`, RankTrendSchema);
+}
+
+export async function fetchRankMatrix(
+  projectId: string,
+  configId: string,
+  device: RankDevice,
+  runLimit: number,
+): Promise<RankMatrix> {
+  const params = new URLSearchParams({ device, run_limit: String(runLimit) });
+  return apiFetch(
+    `${rankConfigBase(projectId, configId)}/matrix?${params.toString()}`,
+    RankMatrixSchema,
+  );
+}
+
+export async function fetchRankKeywordHistory(
+  projectId: string,
+  configId: string,
+  keywordId: string,
+  sinceDays: number,
+): Promise<RankKeywordHistory> {
+  const params = new URLSearchParams({ since_days: String(sinceDays) });
+  return apiFetch(
+    `${rankConfigBase(projectId, configId)}/keywords/${encodeURIComponent(keywordId)}/history?${params.toString()}`,
+    RankKeywordHistorySchema,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Backlinks Intelligence Schemas & API Helpers (Spec §5.1)
 // ---------------------------------------------------------------------------
 
-export const BacklinksScopeSchema = z.enum(['subdomains', 'domain', 'subfolder', 'exact_url']);
+const BacklinksScopeSchema = z.enum(['subdomains', 'domain', 'subfolder', 'exact_url']);
 export type BacklinksScope = z.infer<typeof BacklinksScopeSchema>;
 
-export const BacklinksModeSchema = z.enum(['one_per_domain', 'as_is']);
+const BacklinksModeSchema = z.enum(['one_per_domain', 'as_is']);
 export type BacklinksMode = z.infer<typeof BacklinksModeSchema>;
 
-export const BacklinksStatusSchema = z.enum(['live', 'lost', 'all']);
+const BacklinksStatusSchema = z.enum(['live', 'lost', 'all']);
 export type BacklinksStatus = z.infer<typeof BacklinksStatusSchema>;
 
-export const BacklinksSortOrderSchema = z.enum(['asc', 'desc']);
+const BacklinksSortOrderSchema = z.enum(['asc', 'desc']);
 export type BacklinksSortOrder = z.infer<typeof BacklinksSortOrderSchema>;
 
-export const BacklinksListSortFieldSchema = z.enum([
+const BacklinksListSortFieldSchema = z.enum([
   'rank',
   'domain_rank',
   'spam_score',
@@ -2665,7 +3063,7 @@ export const BacklinksListSortFieldSchema = z.enum([
 ]);
 export type BacklinksListSortField = z.infer<typeof BacklinksListSortFieldSchema>;
 
-export const ReferringDomainsSortFieldSchema = z.enum([
+const ReferringDomainsSortFieldSchema = z.enum([
   'domain',
   'backlinks',
   'referring_pages',
@@ -2676,7 +3074,7 @@ export const ReferringDomainsSortFieldSchema = z.enum([
 ]);
 export type ReferringDomainsSortField = z.infer<typeof ReferringDomainsSortFieldSchema>;
 
-export const TopPagesSortFieldSchema = z.enum([
+const TopPagesSortFieldSchema = z.enum([
   'backlinks',
   'referring_domains',
   'rank',
@@ -2684,7 +3082,7 @@ export const TopPagesSortFieldSchema = z.enum([
 ]);
 export type TopPagesSortField = z.infer<typeof TopPagesSortFieldSchema>;
 
-export const CostEstimateReportSchema = z.object({
+const CostEstimateReportSchema = z.object({
   operation: z.string(),
   provider: z.string(),
   endpoint: z.string(),
@@ -2704,7 +3102,7 @@ export const BacklinksEstimateResponseSchema = z.object({
 });
 export type BacklinksEstimateResponse = z.infer<typeof BacklinksEstimateResponseSchema>;
 
-export const BacklinksSummaryMetricsSchema = z.object({
+const BacklinksSummaryMetricsSchema = z.object({
   rank: z.number().int().nullable(),
   backlinks: z.number().int().nullable(),
   referring_domains: z.number().int().nullable(),
@@ -2724,9 +3122,8 @@ export const BacklinksSummaryMetricsSchema = z.object({
   referring_links_attributes: z.record(z.string(), z.number().int()).nullable().optional(),
   referring_links_tld: z.record(z.string(), z.number().int()).nullable().optional(),
 });
-export type BacklinksSummaryMetrics = z.infer<typeof BacklinksSummaryMetricsSchema>;
 
-export const BacklinksTrendPointSchema = z.object({
+const BacklinksTrendPointSchema = z.object({
   date: z.string(),
   backlinks: z.number().int().nullable(),
   referring_domains: z.number().int().nullable(),
@@ -2734,7 +3131,7 @@ export const BacklinksTrendPointSchema = z.object({
 });
 export type BacklinksTrendPoint = z.infer<typeof BacklinksTrendPointSchema>;
 
-export const BacklinksNewLostPointSchema = z.object({
+const BacklinksNewLostPointSchema = z.object({
   date: z.string(),
   new_backlinks: z.number().int().nullable(),
   lost_backlinks: z.number().int().nullable(),
@@ -2743,7 +3140,7 @@ export const BacklinksNewLostPointSchema = z.object({
 });
 export type BacklinksNewLostPoint = z.infer<typeof BacklinksNewLostPointSchema>;
 
-export const BacklinksOverviewResultSchema = z.object({
+const BacklinksOverviewResultSchema = z.object({
   target: z.string(),
   display_target: z.string(),
   scope: BacklinksScopeSchema,
@@ -2757,7 +3154,6 @@ export const BacklinksOverviewResultSchema = z.object({
   fetched_at: z.string(),
   cache_hit: z.boolean(),
 });
-export type BacklinksOverviewResult = z.infer<typeof BacklinksOverviewResultSchema>;
 
 export const BacklinksSummaryResponseSchema = z.object({
   overview: BacklinksOverviewResultSchema,
@@ -2766,7 +3162,7 @@ export const BacklinksSummaryResponseSchema = z.object({
 });
 export type BacklinksSummaryResponse = z.infer<typeof BacklinksSummaryResponseSchema>;
 
-export const BacklinkRowSchema = z.object({
+const BacklinkRowSchema = z.object({
   type: z.string().optional(),
   domain_from: z.string(),
   url_from: z.string(),
@@ -2806,7 +3202,7 @@ export const BacklinksListResponseSchema = z.object({
 });
 export type BacklinksListResponse = z.infer<typeof BacklinksListResponseSchema>;
 
-export const ReferringDomainRowSchema = z.object({
+const ReferringDomainRowSchema = z.object({
   domain: z.string(),
   rank: z.number().int().nullable(),
   backlinks: z.number().int().nullable(),
@@ -2819,7 +3215,6 @@ export const ReferringDomainRowSchema = z.object({
   first_seen: z.string().nullable(),
   lost_date: z.string().nullable().optional(),
 });
-export type ReferringDomainRow = z.infer<typeof ReferringDomainRowSchema>;
 
 export const ReferringDomainsResponseSchema = z.object({
   target: z.string(),
@@ -2836,7 +3231,7 @@ export const ReferringDomainsResponseSchema = z.object({
 });
 export type ReferringDomainsResponse = z.infer<typeof ReferringDomainsResponseSchema>;
 
-export const TopPageRowSchema = z.object({
+const TopPageRowSchema = z.object({
   url: z.string(),
   rank: z.number().int().nullable(),
   backlinks: z.number().int().nullable(),
@@ -2847,7 +3242,6 @@ export const TopPageRowSchema = z.object({
   spam_score: z.number().int().nullable().optional(),
   first_seen: z.string().nullable().optional(),
 });
-export type TopPageRow = z.infer<typeof TopPageRowSchema>;
 
 export const TopPagesResponseSchema = z.object({
   target: z.string(),
@@ -2863,7 +3257,7 @@ export const TopPagesResponseSchema = z.object({
 });
 export type TopPagesResponse = z.infer<typeof TopPagesResponseSchema>;
 
-export const BacklinksHistoryRowSchema = z.object({
+const BacklinksHistoryRowSchema = z.object({
   date: z.string(),
   rank: z.number().int().nullable(),
   backlinks: z.number().int().nullable(),
@@ -2877,7 +3271,6 @@ export const BacklinksHistoryRowSchema = z.object({
   new_referring_domains: z.number().int().nullable(),
   lost_referring_domains: z.number().int().nullable(),
 });
-export type BacklinksHistoryRow = z.infer<typeof BacklinksHistoryRowSchema>;
 
 export const BacklinksHistoryResponseSchema = z.object({
   target: z.string(),
@@ -2890,7 +3283,7 @@ export const BacklinksHistoryResponseSchema = z.object({
 });
 export type BacklinksHistoryResponse = z.infer<typeof BacklinksHistoryResponseSchema>;
 
-export const BacklinkSnapshotSchema = z.object({
+const BacklinkSnapshotSchema = z.object({
   id: z.string(),
   project_id: z.string(),
   domain: z.string(),
@@ -3142,7 +3535,7 @@ export function isEstimateOnlyResponse(value: unknown): value is EstimateOnlyRes
 
 // 1-2. Project Website Research & Setup
 
-export const VerifiedCompetitorDraftSchema = z.object({
+const VerifiedCompetitorDraftSchema = z.object({
   name: z.string(),
   domain: z.string(),
   notes: z.string(),
@@ -3150,7 +3543,7 @@ export const VerifiedCompetitorDraftSchema = z.object({
 });
 export type VerifiedCompetitorDraft = z.infer<typeof VerifiedCompetitorDraftSchema>;
 
-export const SuggestedTopicDraftSchema = z.object({
+const SuggestedTopicDraftSchema = z.object({
   name: z.string(),
   prompts: z.array(z.string()),
 });
@@ -3167,7 +3560,7 @@ export const WebsiteResearchResponseSchema = z.object({
 });
 export type WebsiteResearchResponse = z.infer<typeof WebsiteResearchResponseSchema>;
 
-export const WebsiteResearchOrEstimateSchema = z.union([
+const WebsiteResearchOrEstimateSchema = z.union([
   EstimateOnlyResponseSchema,
   WebsiteResearchResponseSchema,
 ]);
@@ -3179,14 +3572,14 @@ export interface WebsiteResearchInput {
   max_cost_usd?: number;
 }
 
-export interface WebsiteSetupCompetitorInput {
+interface WebsiteSetupCompetitorInput {
   name: string;
   domain: string;
   notes?: string;
   source_url?: string;
 }
 
-export interface WebsiteSetupKeyPageInput {
+interface WebsiteSetupKeyPageInput {
   url: string;
   role?: KeyPageRole;
   topic?: string;
@@ -3243,18 +3636,17 @@ export async function saveProjectWebsiteSetup(
 
 // 3-8. Keyword Suggestions, 211 Countries, Sub-Country Locations, Research & Metrics
 
-export const SuggestionReasonSchema = z.enum([
+const SuggestionReasonSchema = z.enum([
   'close_to_top_three',
   'close_to_page_one',
   'from_your_site',
 ]);
 export type SuggestionReason = z.infer<typeof SuggestionReasonSchema>;
 
-export const SuggestedKeywordSchema = z.object({
+const SuggestedKeywordSchema = z.object({
   keyword: z.string(),
   reason: SuggestionReasonSchema,
 });
-export type SuggestedKeyword = z.infer<typeof SuggestedKeywordSchema>;
 
 export const KeywordSuggestionsResponseSchema = z.object({
   suggestions: z.array(SuggestedKeywordSchema),
@@ -3263,15 +3655,12 @@ export const KeywordSuggestionsResponseSchema = z.object({
 });
 export type KeywordSuggestionsResponse = z.infer<typeof KeywordSuggestionsResponseSchema>;
 
-export const GenerateKeywordSuggestionsResponseSchema = z.object({
+const GenerateKeywordSuggestionsResponseSchema = z.object({
   suggestions: z.array(SuggestedKeywordSchema),
   generated: z.boolean(),
 });
-export type GenerateKeywordSuggestionsResponse = z.infer<
-  typeof GenerateKeywordSuggestionsResponseSchema
->;
 
-export const GenerateKeywordSuggestionsOrEstimateSchema = z.union([
+const GenerateKeywordSuggestionsOrEstimateSchema = z.union([
   EstimateOnlyResponseSchema,
   GenerateKeywordSuggestionsResponseSchema,
 ]);
@@ -3284,10 +3673,9 @@ export interface GenerateKeywordSuggestionsInput {
   max_cost_usd?: number;
 }
 
-export const KeywordDataProviderSchema = z.enum(['labs', 'google_ads']);
-export type KeywordDataProvider = z.infer<typeof KeywordDataProviderSchema>;
+const KeywordDataProviderSchema = z.enum(['labs', 'google_ads']);
 
-export const KeywordCountryInfoSchema = z.object({
+const KeywordCountryInfoSchema = z.object({
   code: z.number().int(),
   label: z.string(),
   short_label: z.string(),
@@ -3303,7 +3691,7 @@ export const KeywordCountriesResponseSchema = z.object({
 });
 export type KeywordCountriesResponse = z.infer<typeof KeywordCountriesResponseSchema>;
 
-export const SerpLocationEntrySchema = z.object({
+const SerpLocationEntrySchema = z.object({
   location_code: z.number().int(),
   location_name: z.string(),
   location_type: z.string(),
@@ -3316,26 +3704,17 @@ export const KeywordLocationsResponseSchema = z.object({
 });
 export type KeywordLocationsResponse = z.infer<typeof KeywordLocationsResponseSchema>;
 
-export const KeywordResearchModeSchema = z.enum(['auto', 'suggestions', 'ideas', 'related']);
+const KeywordResearchModeSchema = z.enum(['auto', 'suggestions', 'ideas', 'related']);
 export type KeywordResearchMode = z.infer<typeof KeywordResearchModeSchema>;
 
-export const KeywordIntentSchema = z.enum([
-  'informational',
-  'commercial',
-  'transactional',
-  'navigational',
-  'unknown',
-]);
-export type KeywordIntent = z.infer<typeof KeywordIntentSchema>;
-
-export const MonthlySearchPointSchema = z.object({
+const MonthlySearchPointSchema = z.object({
   year: z.number().int(),
   month: z.number().int(),
   search_volume: z.number().int(),
 });
 export type MonthlySearchPoint = z.infer<typeof MonthlySearchPointSchema>;
 
-export const KeywordResearchRowSchema = z.object({
+const KeywordResearchRowSchema = z.object({
   keyword: z.string(),
   search_volume: z.number().int().nullable(),
   cpc: z.number().nullable(),
@@ -3371,37 +3750,11 @@ export const KeywordResearchResponseSchema = z.object({
 });
 export type KeywordResearchResponse = z.infer<typeof KeywordResearchResponseSchema>;
 
-export const KeywordResearchOrEstimateSchema = z.union([
+const KeywordResearchOrEstimateSchema = z.union([
   EstimateOnlyResponseSchema,
   KeywordResearchResponseSchema,
 ]);
 export type KeywordResearchOrEstimate = z.infer<typeof KeywordResearchOrEstimateSchema>;
-
-export interface KeywordMetricsInput {
-  keywords: string[];
-  location_code?: number;
-  language_code?: string;
-  location_name?: string;
-  include_clickstream?: boolean;
-  include_monthly_trends?: boolean;
-  sort_by?: 'search_volume' | 'keyword_difficulty' | 'cpc' | 'competition';
-  estimate_only?: boolean;
-  max_cost_usd?: number;
-}
-
-export const KeywordMetricsResponseSchema = z.object({
-  rows: z.array(KeywordResearchRowSchema),
-  missing_volume_count: z.number().int(),
-  degraded: z.boolean(),
-  estimated_cost_usd: z.number(),
-});
-export type KeywordMetricsResponse = z.infer<typeof KeywordMetricsResponseSchema>;
-
-export const KeywordMetricsOrEstimateSchema = z.union([
-  EstimateOnlyResponseSchema,
-  KeywordMetricsResponseSchema,
-]);
-export type KeywordMetricsOrEstimate = z.infer<typeof KeywordMetricsOrEstimateSchema>;
 
 export async function fetchKeywordSuggestions(
   projectId: string,
@@ -3468,25 +3821,9 @@ export async function researchKeywords(
   );
 }
 
-export async function fetchKeywordMetrics(
-  projectId: string,
-  input: KeywordMetricsInput,
-  options?: { signal?: AbortSignal },
-): Promise<KeywordMetricsOrEstimate> {
-  return apiFetch(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/keywords/metrics`,
-    KeywordMetricsOrEstimateSchema,
-    {
-      method: 'POST',
-      body: input,
-      signal: options?.signal,
-    },
-  );
-}
-
 // 9-17. Saved Keywords, 8-Color Tags, Metric Refresh & CSV Import/Export
 
-export const TagColorSchema = z.enum([
+const TagColorSchema = z.enum([
   'slate',
   'rose',
   'amber',
@@ -3509,7 +3846,7 @@ export const TAG_COLOR_PALETTE: readonly TagColor[] = [
   'fuchsia',
 ];
 
-export const SavedKeywordTagSchema = z.object({
+const SavedKeywordTagSchema = z.object({
   id: z.string(),
   project_id: z.string(),
   name: z.string(),
@@ -3522,18 +3859,16 @@ export type SavedKeywordTag = z.infer<typeof SavedKeywordTagSchema>;
 export const SavedKeywordTagResponseSchema = z.object({
   tag: SavedKeywordTagSchema,
 });
-export type SavedKeywordTagResponse = z.infer<typeof SavedKeywordTagResponseSchema>;
 
-export const SavedKeywordTagSummarySchema = z.object({
+const SavedKeywordTagSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   normalized_name: z.string(),
   color: TagColorSchema.nullable(),
   keyword_count: z.number().int(),
 });
-export type SavedKeywordTagSummary = z.infer<typeof SavedKeywordTagSummarySchema>;
 
-export const SavedKeywordRowSchema = z.object({
+const SavedKeywordRowSchema = z.object({
   id: z.string(),
   project_id: z.string(),
   keyword: z.string(),
@@ -3587,7 +3922,7 @@ export interface SavedKeywordsFilter {
   order?: 'asc' | 'desc';
 }
 
-export interface SaveKeywordMetricInput {
+interface SaveKeywordMetricInput {
   keyword: string;
   location_code?: number;
   language_code?: string;
@@ -3630,9 +3965,8 @@ export const RefreshSavedMetricsResponseSchema = z.object({
   updated: z.number().int(),
   estimated_cost_usd: z.number(),
 });
-export type RefreshSavedMetricsResponse = z.infer<typeof RefreshSavedMetricsResponseSchema>;
 
-export const RefreshSavedMetricsOrEstimateSchema = z.union([
+const RefreshSavedMetricsOrEstimateSchema = z.union([
   EstimateOnlyResponseSchema,
   RefreshSavedMetricsResponseSchema,
 ]);
@@ -3644,7 +3978,7 @@ export interface ManageSavedKeywordTagsInput {
   remove_tag_ids?: string[];
 }
 
-export const ManageSavedKeywordTagsResponseSchema = z.object({
+const ManageSavedKeywordTagsResponseSchema = z.object({
   tagged_count: z.number().int(),
   added_tags: z.array(SavedKeywordTagSchema),
   removed_tag_ids: z.array(z.string()),
@@ -3657,7 +3991,7 @@ export interface UpdateSavedKeywordTagInput {
   color?: TagColor | null;
 }
 
-export interface ImportSavedKeywordsJsonInput {
+interface ImportSavedKeywordsJsonInput {
   csv_text: string;
   default_tag?: string;
   fetch_metrics?: boolean;
@@ -3667,7 +4001,7 @@ export interface ImportSavedKeywordsJsonInput {
   max_cost_usd?: number;
 }
 
-export interface ImportSavedKeywordsFileInput {
+interface ImportSavedKeywordsFileInput {
   file: File;
   default_tag?: string;
   fetch_metrics?: boolean;
@@ -3684,9 +4018,8 @@ export const ImportSavedKeywordsResponseSchema = z.object({
   saved_keyword_ids: z.array(z.string()),
   metrics_refreshed: z.number().int(),
 });
-export type ImportSavedKeywordsResponse = z.infer<typeof ImportSavedKeywordsResponseSchema>;
 
-export const ImportSavedKeywordsOrEstimateSchema = z.union([
+const ImportSavedKeywordsOrEstimateSchema = z.union([
   EstimateOnlyResponseSchema,
   ImportSavedKeywordsResponseSchema,
 ]);
@@ -3875,14 +4208,8 @@ export async function importSavedKeywords(
       credentials: 'same-origin',
       body: formData,
     });
-    if (response.status === 401) {
-      const { message } = await parseErrorResponse(response);
-      emitUnauthorized();
-      throw new UnauthorizedError(message || 'Session authentication required');
-    }
     if (!response.ok) {
-      const parsedError = await parseErrorResponse(response);
-      throw new ApiError(response.status, parsedError.code, parsedError.message);
+      await throwForErrorResponse(response, { notifyOn401: true });
     }
     const payload: unknown = await response.json();
     return ImportSavedKeywordsOrEstimateSchema.parse(payload);
@@ -3905,21 +4232,15 @@ export async function exportSavedKeywordsCsv(
     method: 'GET',
     credentials: 'same-origin',
   });
-  if (response.status === 401) {
-    const { message } = await parseErrorResponse(response);
-    emitUnauthorized();
-    throw new UnauthorizedError(message || 'Session authentication required');
-  }
   if (!response.ok) {
-    const parsedError = await parseErrorResponse(response);
-    throw new ApiError(response.status, parsedError.code, parsedError.message);
+    await throwForErrorResponse(response, { notifyOn401: true });
   }
   return response.text();
 }
 
 // 18. 3-Read SERP RRF Check
 
-export const MergedSerpItemSchema = z.object({
+const MergedSerpItemSchema = z.object({
   type: z.string(),
   rank: z.number().int().nullable().optional(),
   best_position: z.number().int(),
@@ -3930,9 +4251,8 @@ export const MergedSerpItemSchema = z.object({
   domain: z.string().nullable(),
   description: z.string(),
 });
-export type MergedSerpItem = z.infer<typeof MergedSerpItemSchema>;
 
-export const SerpResultItemSchema = z.object({
+const SerpResultItemSchema = z.object({
   rank: z.number().int(),
   best_position: z.number().int(),
   seen_in: z.number().int(),
@@ -3941,7 +4261,6 @@ export const SerpResultItemSchema = z.object({
   url: z.string(),
   description: z.string(),
 });
-export type SerpResultItem = z.infer<typeof SerpResultItemSchema>;
 
 export const SerpCheckCompletedResponseSchema = z.object({
   status: z.literal('completed'),
@@ -3961,7 +4280,7 @@ export const SerpCheckProcessingResponseSchema = z.object({
 });
 export type SerpCheckProcessingResponse = z.infer<typeof SerpCheckProcessingResponseSchema>;
 
-export const SerpCheckResponseSchema = z.union([
+const SerpCheckResponseSchema = z.union([
   EstimateOnlyResponseSchema,
   SerpCheckProcessingResponseSchema,
   SerpCheckCompletedResponseSchema,
@@ -4001,10 +4320,10 @@ export async function checkSerp(
 // Domain Competitive Intelligence (DataForSEO Labs)
 // ---------------------------------------------------------------------------
 
-export const DomainScopeSchema = z.enum(['subdomains', 'domain', 'subfolder', 'exact_url']);
+const DomainScopeSchema = z.enum(['subdomains', 'domain', 'subfolder', 'exact_url']);
 export type DomainScope = z.infer<typeof DomainScopeSchema>;
 
-export const RankedKeywordItemTypeSchema = z.enum([
+const RankedKeywordItemTypeSchema = z.enum([
   'organic',
   'paid',
   'featured_snippet',
@@ -4013,7 +4332,7 @@ export const RankedKeywordItemTypeSchema = z.enum([
 ]);
 export type RankedKeywordItemType = z.infer<typeof RankedKeywordItemTypeSchema>;
 
-export const SerpCompetitorItemTypeSchema = z.enum([
+const SerpCompetitorItemTypeSchema = z.enum([
   'organic',
   'paid',
   'featured_snippet',
@@ -4021,7 +4340,7 @@ export const SerpCompetitorItemTypeSchema = z.enum([
 ]);
 export type SerpCompetitorItemType = z.infer<typeof SerpCompetitorItemTypeSchema>;
 
-export const RankedKeywordsSortModeSchema = z.enum([
+const RankedKeywordsSortModeSchema = z.enum([
   'rank',
   'traffic',
   'volume',
@@ -4030,10 +4349,10 @@ export const RankedKeywordsSortModeSchema = z.enum([
 ]);
 export type RankedKeywordsSortMode = z.infer<typeof RankedKeywordsSortModeSchema>;
 
-export const RelevantPagesSortModeSchema = z.enum(['traffic', 'keywords']);
+const RelevantPagesSortModeSchema = z.enum(['traffic', 'keywords']);
 export type RelevantPagesSortMode = z.infer<typeof RelevantPagesSortModeSchema>;
 
-export const SerpCompetitorsSortBySchema = z.enum([
+const SerpCompetitorsSortBySchema = z.enum([
   'visibility',
   'traffic_estimate',
   'avg_position',
@@ -4041,7 +4360,7 @@ export const SerpCompetitorsSortBySchema = z.enum([
 ]);
 export type SerpCompetitorsSortBy = z.infer<typeof SerpCompetitorsSortBySchema>;
 
-export const DomainSortOrderSchema = z.enum(['asc', 'desc']);
+const DomainSortOrderSchema = z.enum(['asc', 'desc']);
 export type DomainSortOrder = z.infer<typeof DomainSortOrderSchema>;
 
 export const DomainEstimateResponseSchema = EstimateOnlyResponseSchema;
@@ -4060,7 +4379,7 @@ export const DomainOverviewResponseSchema = z.object({
 });
 export type DomainOverviewResponse = z.infer<typeof DomainOverviewResponseSchema>;
 
-export const RankedKeywordRowSchema = z.object({
+const RankedKeywordRowSchema = z.object({
   keyword: z.string(),
   item_type: z.string(),
   rank: z.number().int().nullable(),
@@ -4090,13 +4409,12 @@ export const RankedKeywordsPageSchema = z.object({
 });
 export type RankedKeywordsPage = z.infer<typeof RankedKeywordsPageSchema>;
 
-export const RelevantPageRowSchema = z.object({
+const RelevantPageRowSchema = z.object({
   page: z.string(),
   relative_path: z.string(),
   organic_traffic: z.number().int().nullable(),
   keywords: z.number().int().nullable(),
 });
-export type RelevantPageRow = z.infer<typeof RelevantPageRowSchema>;
 
 export const RelevantPagesPageSchema = z.object({
   domain: z.string(),
@@ -4112,7 +4430,7 @@ export const RelevantPagesPageSchema = z.object({
 });
 export type RelevantPagesPage = z.infer<typeof RelevantPagesPageSchema>;
 
-export const SerpCompetitorRowSchema = z.object({
+const SerpCompetitorRowSchema = z.object({
   domain: z.string(),
   keywords_count: z.number().int().nullable(),
   avg_position: z.number().nullable(),
@@ -4129,32 +4447,6 @@ export const SerpCompetitorsResponseSchema = z.object({
   cache_hit: z.boolean(),
 });
 export type SerpCompetitorsResponse = z.infer<typeof SerpCompetitorsResponseSchema>;
-
-export const DomainSuggestedKeywordRowSchema = z.object({
-  keyword: z.string(),
-  rank: z.number().int().nullable(),
-  url: z.string(),
-  relative_url: z.string(),
-  search_volume: z.number().int().nullable(),
-  cpc: z.number().nullable(),
-  competition: z.number().nullable(),
-  keyword_difficulty: z.number().int().nullable(),
-  intent: z.string(),
-  traffic: z.number().nullable(),
-});
-export type DomainSuggestedKeywordRow = z.infer<typeof DomainSuggestedKeywordRowSchema>;
-
-export const DomainSuggestedKeywordsResponseSchema = z.object({
-  domain: z.string(),
-  display_target: z.string(),
-  scope: DomainScopeSchema,
-  keywords: z.array(DomainSuggestedKeywordRowSchema),
-  fetched_at: z.string(),
-  cache_hit: z.boolean(),
-});
-export type DomainSuggestedKeywordsResponse = z.infer<
-  typeof DomainSuggestedKeywordsResponseSchema
->;
 
 export interface DomainRankedKeywordsFilter {
   include?: string;
@@ -4228,14 +4520,6 @@ export interface SerpCompetitorsRequest {
   sort_by?: SerpCompetitorsSortBy;
   limit?: number;
   offset?: number;
-  max_cost_usd?: number;
-}
-
-export interface DomainSuggestedKeywordsRequest {
-  domain: string;
-  scope?: DomainScope;
-  location_code?: number;
-  language_code?: string;
   max_cost_usd?: number;
 }
 
@@ -4319,20 +4603,6 @@ export async function estimateSerpCompetitors(
   });
 }
 
-export async function fetchDomainSuggestedKeywords(
-  projectId: string,
-  input: DomainSuggestedKeywordsRequest,
-): Promise<DomainSuggestedKeywordsResponse> {
-  return apiFetch(
-    `${domainIntelBase(projectId)}/suggested-keywords`,
-    DomainSuggestedKeywordsResponseSchema,
-    {
-      method: 'POST',
-      body: input,
-    },
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Server-Sent Events Subscription (Single Shared EventSource)
 // ---------------------------------------------------------------------------
@@ -4342,10 +4612,8 @@ export type SseConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconne
 export type JobEventName = 'job.updated' | 'job.progress' | 'job.completed';
 
 export type AuditProgressListener = (payload: AuditProgressEvent) => void;
-export type AIVisProgressListener = (payload: AIVisProgressEvent) => void;
 
 const auditProgressListeners = new Set<AuditProgressListener>();
-const aiVisProgressListeners = new Set<AIVisProgressListener>();
 
 export function subscribeAuditProgress(listener: AuditProgressListener): () => void {
   auditProgressListeners.add(listener);
@@ -4360,19 +4628,6 @@ function emitAuditProgress(payload: AuditProgressEvent): void {
   }
 }
 
-export function subscribeAIVisProgress(listener: AIVisProgressListener): () => void {
-  aiVisProgressListeners.add(listener);
-  return () => {
-    aiVisProgressListeners.delete(listener);
-  };
-}
-
-function emitAIVisProgress(payload: AIVisProgressEvent): void {
-  for (const listener of aiVisProgressListeners) {
-    listener(payload);
-  }
-}
-
 export interface SseEventHandlers {
   onMessage?: (event: MessageEvent) => void;
   onJobEvent?: (type: JobEventName, payload: JobEventPayload, raw: MessageEvent) => void;
@@ -4381,6 +4636,7 @@ export interface SseEventHandlers {
   onJobCompleted?: (payload: JobEventPayload, raw: MessageEvent) => void;
   onAuditProgress?: (payload: AuditProgressEvent, raw: MessageEvent) => void;
   onAIVisProgress?: (payload: AIVisProgressEvent, raw: MessageEvent) => void;
+  onRankProgress?: (payload: RankProgressEvent, raw: MessageEvent) => void;
 }
 
 const JOB_EVENT_NAMES: readonly JobEventName[] = [
@@ -4469,13 +4725,29 @@ export function subscribeEvents(
           return;
         }
         resolvedHandlers.onAIVisProgress?.(parsed.data, messageEvent);
-        emitAIVisProgress(parsed.data);
       } catch {
         // Ignore malformed event payloads so a single bad frame never breaks the stream.
       }
     };
     source.addEventListener('aivis.progress', aivisListener);
     registeredListeners.push(['aivis.progress', aivisListener]);
+
+    const rankListener: EventListener = (rawEvent) => {
+      onStatus('connected');
+      const messageEvent = rawEvent as MessageEvent;
+      try {
+        const decoded: unknown = JSON.parse(String(messageEvent.data ?? ''));
+        const parsed = RankProgressEventSchema.safeParse(decoded);
+        if (!parsed.success) {
+          return;
+        }
+        resolvedHandlers.onRankProgress?.(parsed.data, messageEvent);
+      } catch {
+        // Ignore malformed event payloads so a single bad frame never breaks the stream.
+      }
+    };
+    source.addEventListener('rank.progress', rankListener);
+    registeredListeners.push(['rank.progress', rankListener]);
   }
 
   return () => {
@@ -4492,12 +4764,11 @@ export function subscribeEvents(
 // AI Search Visibility Stateless Suite (Prompt Research, Explorer, Brand Lookup)
 // ---------------------------------------------------------------------------
 
-export const AIVisCapabilityMetaSchema = z.object({
+const AIVisCapabilityMetaSchema = z.object({
   provider_version: z.string().optional(),
   latency_ms: z.number().int().optional(),
   degraded: z.boolean().optional(),
 });
-export type AIVisCapabilityMeta = z.infer<typeof AIVisCapabilityMetaSchema>;
 
 // 1-2. Research Keywords (GET / PATCH /ai-visibility/research/keywords)
 
@@ -4533,21 +4804,19 @@ export async function updateAIVisResearchKeywords(
 
 // 3. Research Setup (POST /ai-visibility/research/setup)
 
-export const AIVisResearchSetupStatusSchema = z.enum([
+const AIVisResearchSetupStatusSchema = z.enum([
   'ready',
   'running',
   'review',
   'failed',
   'none',
 ]);
-export type AIVisResearchSetupStatus = z.infer<typeof AIVisResearchSetupStatusSchema>;
 
-export const AIVisResearchSetupResultSchema = z.object({
+const AIVisResearchSetupResultSchema = z.object({
   keywords: z.array(z.string()),
   status: AIVisResearchSetupStatusSchema,
   review: WebsiteResearchResponseSchema.nullable(),
 });
-export type AIVisResearchSetupResult = z.infer<typeof AIVisResearchSetupResultSchema>;
 
 export const AIVisResearchSetupResponseSchema = z.union([
   EstimateOnlyResponseSchema,
@@ -4573,15 +4842,14 @@ export async function startAIVisResearchSetup(
 
 // 4. Prompt Research (POST /ai-visibility/research)
 
-export const AIVisResearchedPromptSourceSchema = z.object({
+const AIVisResearchedPromptSourceSchema = z.object({
   url: z.string(),
   domain: z.string(),
   title: z.string().nullable().optional(),
   own: z.boolean(),
 });
-export type AIVisResearchedPromptSource = z.infer<typeof AIVisResearchedPromptSourceSchema>;
 
-export const AIVisResearchedPromptSchema = z.object({
+const AIVisResearchedPromptSchema = z.object({
   text: z.string(),
   variants: z.array(z.string()),
   sources: z.array(AIVisResearchedPromptSourceSchema),
@@ -4591,11 +4859,10 @@ export const AIVisResearchedPromptSchema = z.object({
 });
 export type AIVisResearchedPrompt = z.infer<typeof AIVisResearchedPromptSchema>;
 
-export const AIVisPromptResearchCacheHitSchema = z.object({
+const AIVisPromptResearchCacheHitSchema = z.object({
   stage1: z.boolean(),
   stage2: z.boolean(),
 });
-export type AIVisPromptResearchCacheHit = z.infer<typeof AIVisPromptResearchCacheHitSchema>;
 
 export const AIVisPromptResearchResponseSchema = z.object({
   keyword: z.string(),
@@ -4629,7 +4896,7 @@ export async function runAIVisPromptResearch(
 
 // 5. Prompt Explorer (POST /ai-visibility/explore)
 
-export const AIVisExploreModelSlugSchema = z.enum([
+const AIVisExploreModelSlugSchema = z.enum([
   'chat_gpt',
   'claude',
   'gemini',
@@ -4637,15 +4904,14 @@ export const AIVisExploreModelSlugSchema = z.enum([
 ]);
 export type AIVisExploreModelSlug = z.infer<typeof AIVisExploreModelSlugSchema>;
 
-export const AIVisExplorerCitationSchema = z.object({
+const AIVisExplorerCitationSchema = z.object({
   url: z.string(),
   domain: z.string(),
   title: z.string().nullable().optional(),
   matched_brand: z.boolean(),
 });
-export type AIVisExplorerCitation = z.infer<typeof AIVisExplorerCitationSchema>;
 
-export const AIVisExplorerModelResultSchema = z.object({
+const AIVisExplorerModelResultSchema = z.object({
   model: AIVisExploreModelSlugSchema,
   model_name: z.string().optional(),
   status: z.enum(['ok', 'error']),
@@ -4704,7 +4970,7 @@ export async function exploreAIVisPrompt(
 
 // 6. Brand Lookup (POST /ai-visibility/brand-lookup)
 
-export const AIVisBrandLookupScopeSchema = z.enum([
+const AIVisBrandLookupScopeSchema = z.enum([
   'subdomains',
   'domain',
   'subfolder',
@@ -4712,7 +4978,7 @@ export const AIVisBrandLookupScopeSchema = z.enum([
 ]);
 export type AIVisBrandLookupScope = z.infer<typeof AIVisBrandLookupScopeSchema>;
 
-export const AIVisBrandLookupTopPageSchema = z.object({
+const AIVisBrandLookupTopPageSchema = z.object({
   url: z.string(),
   domain: z.string(),
   title: z.string().nullable().optional(),
@@ -4721,14 +4987,13 @@ export const AIVisBrandLookupTopPageSchema = z.object({
 });
 export type AIVisBrandLookupTopPage = z.infer<typeof AIVisBrandLookupTopPageSchema>;
 
-export const AIVisBrandLookupQuerySourceSchema = z.object({
+const AIVisBrandLookupQuerySourceSchema = z.object({
   url: z.string(),
   domain: z.string(),
   title: z.string().nullable().optional(),
 });
-export type AIVisBrandLookupQuerySource = z.infer<typeof AIVisBrandLookupQuerySourceSchema>;
 
-export const AIVisBrandLookupTopQuerySchema = z.object({
+const AIVisBrandLookupTopQuerySchema = z.object({
   question: z.string(),
   answer_snippet: z.string().optional(),
   platform: z.string(),
@@ -4737,7 +5002,7 @@ export const AIVisBrandLookupTopQuerySchema = z.object({
 });
 export type AIVisBrandLookupTopQuery = z.infer<typeof AIVisBrandLookupTopQuerySchema>;
 
-export const AIVisBrandLookupPlatformResultSchema = z.object({
+const AIVisBrandLookupPlatformResultSchema = z.object({
   platform: z.string(),
   location_code: z.number().int(),
   language_code: z.string(),
@@ -4750,16 +5015,15 @@ export const AIVisBrandLookupPlatformResultSchema = z.object({
 });
 export type AIVisBrandLookupPlatformResult = z.infer<typeof AIVisBrandLookupPlatformResultSchema>;
 
-export const AIVisShareOfVoiceEntrySchema = z.object({
+const AIVisShareOfVoiceEntrySchema = z.object({
   label: z.string(),
   target: z.string(),
   is_target: z.boolean(),
   mentions: z.number().int().nullable(),
   share_pct: z.number().nullable(),
 });
-export type AIVisShareOfVoiceEntry = z.infer<typeof AIVisShareOfVoiceEntrySchema>;
 
-export const AIVisBrandLookupResultSchema = z.object({
+const AIVisBrandLookupResultSchema = z.object({
   query: z.string(),
   target_type: z.enum(['domain', 'keyword']),
   target_value: z.string(),
@@ -4775,7 +5039,6 @@ export const AIVisBrandLookupResultSchema = z.object({
   share_of_voice: z.array(AIVisShareOfVoiceEntrySchema),
   fetched_at: z.string(),
 });
-export type AIVisBrandLookupResult = z.infer<typeof AIVisBrandLookupResultSchema>;
 
 export const AIVisBrandLookupResponseSchema = z.object({
   result: AIVisBrandLookupResultSchema,

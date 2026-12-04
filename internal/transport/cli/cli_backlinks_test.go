@@ -200,6 +200,18 @@ func (w *launchURLCaptureWriter) String() string {
 
 func startBacklinksWebServer(t *testing.T, extraArgs ...string) *runningWebServer {
 	t.Helper()
+	return startWebServerWithDeps(t, cli.Deps{
+		Version:            "dev",
+		AuditNetGuard:      netguard.NewTestClientAllowLoopback(),
+		ExternalNetGuard:   netguard.NewTestClientAllowLoopback(),
+		LighthouseLookPath: noLighthouseLookPath,
+	}, extraArgs...)
+}
+
+// startWebServerWithDeps runs `quasarank web --port 0 --no-open` with deps in
+// the background; deps.Out and deps.ErrOut are replaced by capture buffers.
+func startWebServerWithDeps(t *testing.T, deps cli.Deps, extraArgs ...string) *runningWebServer {
+	t.Helper()
 	const prefix = "Authenticated URL (per-process bootstrap token): "
 	ctx, cancel := context.WithCancel(context.Background())
 	outCapture := newLaunchURLCaptureWriter(prefix)
@@ -207,14 +219,9 @@ func startBacklinksWebServer(t *testing.T, extraArgs ...string) *runningWebServe
 	doneCh := make(chan error, 1)
 
 	go func() {
-		cmd := cli.NewRootCmd(cli.Deps{
-			Version:            "dev",
-			Out:                outCapture,
-			ErrOut:             &errBuf,
-			AuditNetGuard:      netguard.NewTestClientAllowLoopback(),
-			ExternalNetGuard:   netguard.NewTestClientAllowLoopback(),
-			LighthouseLookPath: noLighthouseLookPath,
-		})
+		deps.Out = outCapture
+		deps.ErrOut = &errBuf
+		cmd := cli.NewRootCmd(deps)
 		args := append([]string{"web", "--port", "0", "--no-open"}, extraArgs...)
 		cmd.SetArgs(args)
 		doneCh <- cmd.ExecuteContext(ctx)

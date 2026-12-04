@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/quasarank/quasarank/internal/domain"
+	"github.com/quasarank/quasarank/internal/ui"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -512,5 +516,317 @@ func TestServer_HandlerPanicReturnsIsErrorAndServerKeepsServing(t *testing.T) {
 	}
 	if okRes.IsError {
 		t.Fatalf("get_ok after panic IsError = true")
+	}
+}
+
+// appsMetaValue is the per-request _meta that advertises MCP Apps support.
+func appsMetaValue() mcp.Meta {
+	return mcp.Meta{MCPClientCapabilitiesMetaKey: map[string]any{
+		"extensions": map[string]any{MCPAppsExtensionID: appsExtension(MCPAppsResourceMIMEType)},
+	}}
+}
+
+// appsClient returns a client whose initialize advertises the MCP Apps extension.
+func appsClient(name string) *mcp.Client {
+	return mcp.NewClient(&mcp.Implementation{Name: name, Version: "1"}, &mcp.ClientOptions{
+		Capabilities: &mcp.ClientCapabilities{Extensions: map[string]any{MCPAppsExtensionID: appsExtension(MCPAppsResourceMIMEType)}},
+	})
+}
+
+var widgetSourceNames = []string{"get_serp_results", "get_search_console_performance"}
+
+func listedByName(listed *mcp.ListToolsResult) map[string]*mcp.Tool {
+	out := make(map[string]*mcp.Tool, len(listed.Tools))
+	for _, tool := range listed.Tools {
+		out[tool.Name] = tool
+	}
+	return out
+}
+
+// assertPlainListing checks the 75-tool non-Apps catalog: no show_* tool and
+// no resultId on either widget source schema.
+func assertPlainListing(t *testing.T, label string, listed *mcp.ListToolsResult) {
+	t.Helper()
+	if len(listed.Tools) != 75 {
+		t.Fatalf("%s: tools/list returned %d tools, want 75", label, len(listed.Tools))
+	}
+	byName := listedByName(listed)
+	for _, name := range widgetToolNames {
+		if _, ok := byName[name]; ok {
+			t.Errorf("%s: plain listing exposes %s", label, name)
+		}
+	}
+	for _, name := range widgetSourceNames {
+		tool, ok := byName[name]
+		if !ok {
+			t.Fatalf("%s: %s not listed", label, name)
+		}
+		if strings.Contains(reMarshal(t, tool.OutputSchema), "resultId") {
+			t.Errorf("%s: plain %s output schema has resultId: %s", label, name, reMarshal(t, tool.OutputSchema))
+		}
+	}
+}
+
+// assertAppsListing checks the 77-tool MCP Apps catalog.
+func assertAppsListing(t *testing.T, label string, listed *mcp.ListToolsResult) {
+	t.Helper()
+	if len(listed.Tools) != 77 {
+		t.Fatalf("%s: tools/list returned %d tools, want 77", label, len(listed.Tools))
+	}
+	byName := listedByName(listed)
+	for _, name := range widgetToolNames {
+		tool, ok := byName[name]
+		if !ok {
+			t.Fatalf("%s: apps listing lacks %s", label, name)
+		}
+		if g, w := reMarshal(t, tool.Meta), reMarshal(t, WidgetToolMeta()); g != w {
+			t.Errorf("%s: %s Meta = %s, want %s", label, name, g, w)
+		}
+	}
+	for _, name := range widgetSourceNames {
+		props, _ := schemaObject(t, json.RawMessage(reMarshal(t, byName[name].OutputSchema)))["properties"].(map[string]any)
+		if !reflect.DeepEqual(props["resultId"], map[string]any{"type": "string"}) {
+			t.Errorf("%s: apps %s output schema resultId = %v, want {type:string}", label, name, props["resultId"])
+		}
+	}
+}
+
+// defsFingerprint renders every client-visible field of defs as JSON.
+func defsFingerprint(t *testing.T, defs []ToolDefinition) string {
+	t.Helper()
+	tools := make([]*mcp.Tool, 0, len(defs))
+	for _, def := range defs {
+		tools = append(tools, sdkTool(def))
+	}
+	return reMarshal(t, tools)
+}
+
+func assertUnknownTool(t *testing.T, label string, err error) {
+	t.Helper()
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != "unknown tool" {
+		t.Fatalf("%s: error = %v (%T), want -32602 unknown tool", label, err, err)
+	}
+}
+
+func TestServer_DynamicAppsNegotiation(t *testing.T) {
+	reg, err := NewDefaultRegistry(ToolDeps{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("NewDefaultRegistry: %v", err)
+	}
+	wantHTML, err := fs.ReadFile(ui.WidgetFS(), "index.html")
+	if err != nil {
+		t.Fatalf("read widget html: %v", err)
+	}
+	registryBefore := defsFingerprint(t, reg.List(ListOptions{IncludeWidgets: true}))
+	plainBefore := defsFingerprint(t, reg.List(ListOptions{}))
+	ctx := context.Background()
+	showArgs := map[string]any{"projectId": "6f1c2a4e-0d1b-4c39-9f4e-7e1f5b2a9c10", "resultId": "0b7e4f7a-3c55-4f0e-9d0e-7e8b7a6c5d4e"}
+
+	assertAppsSession := func(t *testing.T, cs *mcp.ClientSession) {
+		t.Helper()
+		caps := cs.InitializeResult().Capabilities
+		if caps == nil || !reflect.DeepEqual(caps.Resources, &mcp.ResourceCapabilities{ListChanged: false, Subscribe: false}) {
+			t.Fatalf("Capabilities.Resources = %+v, want {ListChanged:false Subscribe:false}", caps)
+		}
+		if caps.Prompts != nil || caps.Tools == nil || caps.Tools.ListChanged {
+			t.Errorf("Capabilities = %+v, want tools without listChanged and no prompts", caps)
+		}
+		listed, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		assertAppsListing(t, "apps", listed)
+		resources, err := cs.ListResources(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListResources: %v", err)
+		}
+		if len(resources.Resources) != 1 {
+			t.Fatalf("resources/list = %d resources, want 1", len(resources.Resources))
+		}
+		res := resources.Resources[0]
+		if res.URI != "ui://quasarank/research-v1.html" || res.Name != "Quasarank research" || res.MIMEType != "text/html;profile=mcp-app" {
+			t.Errorf("resource = %+v", res)
+		}
+		const wantMeta = `{"openai/widgetDescription":"Quasarank Search Console performance and Google search results. Inspect, filter, paginate, and send a selection back to the conversation.","ui":{"csp":{"connectDomains":[],"resourceDomains":[]},"prefersBorder":true}}`
+		if g := reMarshal(t, res.Meta); g != wantMeta {
+			t.Errorf("resource _meta = %s\nwant %s", g, wantMeta)
+		}
+		if g := reMarshal(t, WidgetResourceMeta()); g != wantMeta {
+			t.Errorf("WidgetResourceMeta() = %s\nwant %s", g, wantMeta)
+		}
+		read, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPWidgetURI})
+		if err != nil {
+			t.Fatalf("ReadResource: %v", err)
+		}
+		if len(read.Contents) != 1 || read.Contents[0].Text != string(wantHTML) ||
+			read.Contents[0].MIMEType != MCPAppsResourceMIMEType || read.Contents[0].URI != MCPWidgetURI {
+			t.Errorf("resources/read = %+v, want the embedded index.html", read.Contents)
+		}
+		if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "show_serp_results", Arguments: showArgs}); err != nil {
+			t.Errorf("CallTool show_serp_results: %v, want the tool to be reachable", err)
+		}
+	}
+
+	t.Run("a plain client", func(t *testing.T) {
+		cs := connectInMemory(t, NewServer(reg, ServerOptions{Source: SourceStdio, Logger: discardLogger()}), nil)
+		caps := cs.InitializeResult().Capabilities
+		if caps == nil || caps.Resources != nil || caps.Prompts != nil {
+			t.Fatalf("Capabilities = %+v, want resources and prompts nil", caps)
+		}
+		listed, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		assertPlainListing(t, "plain", listed)
+		resources, err := cs.ListResources(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListResources: %v", err)
+		}
+		if len(resources.Resources) != 0 {
+			t.Errorf("resources/list = %+v, want empty", resources.Resources)
+		}
+		_, err = cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPWidgetURI})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != mcp.CodeResourceNotFound {
+			t.Errorf("ReadResource error = %v, want CodeResourceNotFound", err)
+		}
+		for _, name := range widgetToolNames {
+			_, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: showArgs})
+			assertUnknownTool(t, name, err)
+		}
+	})
+
+	t.Run("an initialize that carries the MCP Apps extension", func(t *testing.T) {
+		assertAppsSession(t, connectInMemory(t, NewServer(reg, ServerOptions{Source: SourceStdio, Logger: discardLogger()}), appsClient("apps-client")))
+	})
+
+	t.Run("per-request meta upgrades one request only", func(t *testing.T) {
+		cs := connectInMemory(t, NewServer(reg, ServerOptions{Source: SourceHTTP, Logger: discardLogger()}), nil)
+		first, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		assertPlainListing(t, "before meta", first)
+		withMeta, err := cs.ListTools(ctx, &mcp.ListToolsParams{Meta: appsMetaValue()})
+		if err != nil {
+			t.Fatalf("ListTools with meta: %v", err)
+		}
+		assertAppsListing(t, "with meta", withMeta)
+		after, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools after meta: %v", err)
+		}
+		assertPlainListing(t, "after meta", after)
+		// Copy-on-write: the Apps request left the plain listing byte-identical.
+		if g, w := reMarshal(t, after), reMarshal(t, first); g != w {
+			t.Errorf("plain listing changed after an Apps request:\n got %s\nwant %s", g, w)
+		}
+		again, err := cs.ListTools(ctx, &mcp.ListToolsParams{Meta: appsMetaValue()})
+		if err != nil {
+			t.Fatalf("ListTools with meta again: %v", err)
+		}
+		if g, w := reMarshal(t, again), reMarshal(t, withMeta); g != w {
+			t.Errorf("apps listing changed after a plain request")
+		}
+		resources, err := cs.ListResources(ctx, &mcp.ListResourcesParams{Meta: appsMetaValue()})
+		if err != nil || len(resources.Resources) != 1 {
+			t.Fatalf("ListResources with meta = %+v, %v; want the widget resource", resources, err)
+		}
+		if _, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{Meta: appsMetaValue(), URI: MCPWidgetURI}); err != nil {
+			t.Fatalf("ReadResource with meta: %v", err)
+		}
+		if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Meta: appsMetaValue(), Name: "show_serp_results", Arguments: showArgs}); err != nil {
+			t.Fatalf("CallTool show_serp_results with meta: %v", err)
+		}
+		_, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "show_serp_results", Arguments: showArgs})
+		assertUnknownTool(t, "show_serp_results without meta", err)
+		if plain, err := cs.ListResources(ctx, nil); err != nil || len(plain.Resources) != 0 {
+			t.Errorf("ListResources without meta = %+v, %v; want empty", plain, err)
+		}
+	})
+
+	t.Run("server option forces apps", func(t *testing.T) {
+		assertAppsSession(t, connectInMemory(t, NewServer(reg, ServerOptions{Source: SourceHTTP, SupportsApps: true, Logger: discardLogger()}), nil))
+	})
+
+	if g := defsFingerprint(t, reg.List(ListOptions{IncludeWidgets: true})); g != registryBefore {
+		t.Errorf("registry Apps listing was mutated by the servers")
+	}
+	if g := defsFingerprint(t, reg.List(ListOptions{})); g != plainBefore {
+		t.Errorf("registry plain listing was mutated by the servers")
+	}
+}
+
+func TestAppsCapable_Matrix(t *testing.T) {
+	withExt := &mcp.ClientCapabilities{Extensions: map[string]any{MCPAppsExtensionID: appsExtension(MCPAppsResourceMIMEType)}}
+	wrongMIME := &mcp.ClientCapabilities{Extensions: map[string]any{MCPAppsExtensionID: appsExtension("text/html")}}
+	noExt := &mcp.ClientCapabilities{}
+	appsMeta := map[string]any(appsMetaValue())
+	wrongMeta := map[string]any{MCPClientCapabilitiesMetaKey: map[string]any{
+		"extensions": map[string]any{MCPAppsExtensionID: appsExtension("text/plain")},
+	}}
+	for _, tc := range []struct {
+		name string
+		opts ServerOptions
+		caps *mcp.ClientCapabilities
+		meta map[string]any
+		want bool
+	}{
+		{"all nil", ServerOptions{}, nil, nil, false},
+		{"options forced on", ServerOptions{SupportsApps: true}, nil, nil, true},
+		{"options forced on beats plain caps", ServerOptions{SupportsApps: true}, noExt, wrongMeta, true},
+		{"capabilities without extensions", ServerOptions{}, noExt, nil, false},
+		{"capabilities with the extension", ServerOptions{}, withExt, nil, true},
+		{"capabilities with the wrong MIME type", ServerOptions{}, wrongMIME, nil, false},
+		{"per-request meta", ServerOptions{}, nil, appsMeta, true},
+		{"per-request meta with the wrong MIME type", ServerOptions{}, nil, wrongMeta, false},
+		{"meta upgrades plain capabilities", ServerOptions{}, noExt, appsMeta, true},
+		{"empty meta", ServerOptions{}, nil, map[string]any{}, false},
+	} {
+		if got := appsCapable(tc.opts, tc.caps, tc.meta); got != tc.want {
+			t.Errorf("appsCapable(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The Streamable HTTP client sends tools/list without params, so the session
+// capabilities must still decide the listing on a server without the option.
+func TestServer_StreamableSessionCapabilitiesWithoutParams(t *testing.T) {
+	reg, err := NewDefaultRegistry(ToolDeps{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("NewDefaultRegistry: %v", err)
+	}
+	srv := NewServer(reg, ServerOptions{Source: SourceHTTP, Logger: discardLogger()})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{JSONResponse: true}))
+	t.Cleanup(ts.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name   string
+		client *mcp.Client
+		apps   bool
+	}{
+		{"apps session", appsClient("http-apps"), true},
+		{"plain session", mcp.NewClient(&mcp.Implementation{Name: "http-plain", Version: "1"}, nil), false},
+	} {
+		cs, err := tc.client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: ts.URL}, nil)
+		if err != nil {
+			t.Fatalf("%s: connect: %v", tc.name, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		listed, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("%s: ListTools: %v", tc.name, err)
+		}
+		if tc.apps {
+			assertAppsListing(t, tc.name, listed)
+		} else {
+			assertPlainListing(t, tc.name, listed)
+		}
+		if got := cs.InitializeResult().Capabilities.Resources != nil; got != tc.apps {
+			t.Errorf("%s: resources capability present = %v, want %v", tc.name, got, tc.apps)
+		}
 	}
 }

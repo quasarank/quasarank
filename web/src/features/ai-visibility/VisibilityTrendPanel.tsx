@@ -64,7 +64,7 @@ function DeltaBadge({ allowed, metric }: DeltaBadgeProps) {
   );
 }
 
-export interface VisibilityTrendPanelProps {
+interface VisibilityTrendPanelProps {
   trend: AIVisTrendResponse | undefined;
   isLoading: boolean;
   error: Error | null;

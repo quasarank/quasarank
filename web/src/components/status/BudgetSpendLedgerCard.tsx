@@ -19,7 +19,7 @@ import {
 export type LedgerChannelFilter = 'all' | 'paid' | 'free';
 export type LedgerProviderFilter = 'all' | 'dataforseo' | 'openrouter';
 
-export interface BudgetSpendLedgerCardProps {
+interface BudgetSpendLedgerCardProps {
   summary?: BudgetSummaryResponse;
   isLoading?: boolean;
   error?: Error | null;

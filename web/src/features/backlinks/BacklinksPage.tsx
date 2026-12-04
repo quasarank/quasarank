@@ -250,7 +250,7 @@ function BacklinksWorkbench({
             <h1 className="text-xl font-semibold text-slate-900">Backlinks Intelligence</h1>
           </div>
           <p className="mt-1 text-sm text-slate-600">
-            Profile B2B SaaS backlinks, referring domains, top linked pages, and retained snapshots
+            Profile backlinks, referring domains, top linked pages, and retained snapshots
             with 4-scope targeting, server-side spam pushdown, and local USD budget guardrails.
           </p>
         </div>

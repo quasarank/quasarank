@@ -3,8 +3,11 @@ package keywords
 import (
 	"context"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/quasarank/quasarank/internal/domain"
 )
 
 // MonthlySearchPoint represents one month of historical search volume data.
@@ -137,6 +140,37 @@ type UpdateTagInput struct {
 	Color    *string `json:"color,omitempty"`
 }
 
+// CachedKeywordMetric is one national keyword_metrics row returned by the zero-cost cached lookup.
+type CachedKeywordMetric struct {
+	SearchVolume      *int      `json:"search_volume"`
+	KeywordDifficulty *int      `json:"keyword_difficulty"`
+	CPC               *float64  `json:"cpc"`
+	FetchedAt         time.Time `json:"fetched_at"`
+}
+
+// cachedMetricKeyMaxRunes mirrors the keyword_metrics.keyword length CHECK (1..255 characters).
+const cachedMetricKeyMaxRunes = 255
+
+// CachedMetricLookupKeys normalizes raw keywords exactly as the keyword_metrics writers store them
+// (NUL bytes stripped, then NormalizeKeyword) and dedupes them in first-seen order.
+// Keys that can never match a stored row (empty after normalization, or longer than 255 characters) are dropped.
+func CachedMetricLookupKeys(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, r := range raw {
+		k := NormalizeKeyword(domain.SanitizeNUL(r))
+		if k == "" || utf8.RuneCountInString(k) > cachedMetricKeyMaxRunes {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	return out
+}
+
 // Repository is the driver-free persistence port for saved keywords, color tags, and national keyword metrics.
 type Repository interface {
 	ListSavedKeywords(ctx context.Context, filter SavedKeywordListFilter) (SavedKeywordListPage, error)
@@ -149,4 +183,7 @@ type Repository interface {
 	ManageSavedKeywordTags(ctx context.Context, in ManageTagsInput) (ManageTagsResult, error)
 	UpdateTag(ctx context.Context, projectID, tagID uuid.UUID, patch UpdateTagInput) (SavedKeywordTag, error)
 	DeleteTag(ctx context.Context, projectID, tagID uuid.UUID) error
+	// GetCachedKeywordMetrics reads stored national keyword_metrics at zero cost (no vendor call), keyed by
+	// NormalizeKeyword. Misses are simply absent from the non-nil result map.
+	GetCachedKeywordMetrics(ctx context.Context, projectID uuid.UUID, locationCode int, languageCode string, keywords []string) (map[string]CachedKeywordMetric, error)
 }

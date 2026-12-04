@@ -249,22 +249,29 @@ func filterOrganicMergedItems(items []MergedSerpItem) []MergedSerpItem {
 	return out
 }
 
-// UnwrapGoogleGotoItem inspects item.URL for Google redirect hosts (^(www\.)?google\.[a-z.]+$)
-// with path == "/goto". When matched, it extracts the target host from the first U+203A-delimited
+// IsGoogleGotoURL reports whether raw is a Google redirect URL: a host matching
+// ^(www\.)?google\.[a-z.]+$ (case-insensitive) with path == "/goto". Empty or
+// unparsable input is not a redirect.
+func IsGoogleGotoURL(raw string) bool {
+	rawURL := strings.TrimSpace(raw)
+	if rawURL == "" {
+		return false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	return googleGotoHostRe.MatchString(host) && parsed.Path == "/goto"
+}
+
+// UnwrapGoogleGotoItem inspects item.URL for Google redirect hosts (see IsGoogleGotoURL).
+// When matched, it extracts the target host from the first U+203A-delimited
 // breadcrumb segment (requiring an http:// or https:// scheme, lowercased with leading "www."
 // stripped) or sets Domain to nil so google.com is never credited.
 func UnwrapGoogleGotoItem(item SerpItem) SerpItem {
 	out := cloneSerpItem(item)
-	rawURL := strings.TrimSpace(out.URL)
-	if rawURL == "" {
-		return out
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return out
-	}
-	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
-	if !googleGotoHostRe.MatchString(host) || parsed.Path != "/goto" {
+	if !IsGoogleGotoURL(out.URL) {
 		return out
 	}
 

@@ -54,7 +54,7 @@ func newAuditCmd(deps Deps, gf *globalFlags) *cobra.Command {
 func newAuditCredentialsCmd(deps Deps, gf *globalFlags) *cobra.Command {
 	credsCmd := &cobra.Command{
 		Use:   "credentials",
-		Short: "Manage encrypted per-host cookie credentials for protected B2B sites",
+		Short: "Manage encrypted per-host cookie credentials for protected sites",
 	}
 	credsCmd.AddCommand(
 		newAuditCredentialsListCmd(deps, gf),
@@ -1012,6 +1012,28 @@ func resolveProjectRef(ctx context.Context, projectsSvc *projects.Service, rawRe
 		return uuid.Nil, fmt.Errorf("%w: project reference %q matched %d active projects; specify a project UUID", domain.ErrValidation, ref, len(matches))
 	}
 	return matches[0].ID, nil
+}
+
+// resolveProjectRefOrSole resolves an optional --project value. A non-blank ref goes
+// through resolveProjectRef; a blank one selects the single active project. Zero or
+// several active projects return domain.ErrValidation naming --project. It lists
+// with ensureDefault false, so it never auto-creates a project.
+func resolveProjectRefOrSole(ctx context.Context, projectsSvc *projects.Service, raw string) (uuid.UUID, error) {
+	if strings.TrimSpace(raw) != "" {
+		return resolveProjectRef(ctx, projectsSvc, raw)
+	}
+	active, err := projectsSvc.List(ctx, false, false)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	switch len(active) {
+	case 1:
+		return active[0].ID, nil
+	case 0:
+		return uuid.Nil, fmt.Errorf("%w: --project is required: no active project exists (create one with `quasarank project create`)", domain.ErrValidation)
+	default:
+		return uuid.Nil, fmt.Errorf("%w: --project is required when more than one project exists", domain.ErrValidation)
+	}
 }
 
 func slugifyProjectName(s string) string {

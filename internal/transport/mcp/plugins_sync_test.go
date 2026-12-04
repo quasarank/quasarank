@@ -16,36 +16,96 @@ import (
 	"testing"
 )
 
-// CanonicalSkillSlugs is the locked set of 11 skill folder slugs that the
-// plugin may ship across all release stages. Closed Loop 1 ships a subset.
+// CanonicalSkillSlugs is the exact, sorted set of 11 skill folder slugs that
+// the v1.0.0 plugin ships under plugins/skills/.
 var CanonicalSkillSlugs = []string{"ai-prompt-research", "ai-visibility-audit", "competitive-landscape", "competitor-analysis",
 	"keyword-clustering", "keyword-research", "link-prospecting", "seo-audit", "seo-coach", "seo-project-setup", "seo-report"}
 
-// loop1RequiredSkills must be present from Closed Loop 1 onward.
-var loop1RequiredSkills = []string{"seo-audit", "seo-project-setup", "seo-coach"}
+// skillPrimaryTools locks the final v1.0.0 primary tool set each skill must
+// cite (spec 50 section 5.4 B, rows 1-11). Skills other than the two GEO
+// skills may cite further registered tools.
+var skillPrimaryTools = map[string][]string{
+	"seo-project-setup": {"list_projects", "create_project", "research_project_website", "save_project_website_setup",
+		"get_project_context", "update_project_context", "list_search_console_sites", "set_search_console_site",
+		"list_google_analytics_properties", "set_google_analytics_property", "get_search_console_performance", "find_serp_competitors"},
+	"seo-coach": {"list_projects", "get_project_context", "update_project_context", "get_search_console_performance", "list_reports"},
+	"keyword-research": {"list_projects", "get_project_context", "update_project_context", "list_saved_keywords",
+		"get_suggested_keywords", "research_keywords", "get_keyword_metrics", "get_serp_results", "search_serp_locations",
+		"get_ranked_keywords", "get_search_console_performance", "save_keywords"},
+	"keyword-clustering": {"get_project_context", "update_project_context", "list_saved_keywords", "research_keywords",
+		"get_serp_results", "get_ranked_keywords", "get_search_console_performance", "save_keywords"},
+	"competitive-landscape": {"get_project_context", "update_project_context", "find_serp_competitors", "get_domain_overview",
+		"get_ranked_keywords", "get_backlinks_overview", "get_serp_results", "get_keyword_metrics", "research_keywords",
+		"get_search_console_performance"},
+	"competitor-analysis": {"get_project_context", "update_project_context", "get_domain_overview",
+		"get_domain_keyword_suggestions", "get_ranked_keywords", "get_backlinks_overview", "get_backlinks_profile",
+		"find_serp_competitors", "get_serp_results", "research_keywords", "get_search_console_performance"},
+	"link-prospecting": {"get_project_context", "update_project_context", "get_domain_overview", "get_backlinks_overview",
+		"get_backlinks_profile", "find_serp_competitors", "get_ranked_keywords", "get_serp_results", "research_keywords"},
+	"seo-audit": {"list_projects", "create_project", "get_project_context", "update_project_context", "run_site_audit",
+		"get_audit_status", "get_audit_issues", "get_audit_pages", "get_audit_lighthouse", "get_search_console_performance",
+		"get_search_opportunities", "get_domain_overview", "get_backlinks_overview", "get_ranked_keywords",
+		"get_keyword_metrics", "get_serp_results", "research_keywords"},
+	"ai-prompt-research":  geoSkillAllowedTools["ai-prompt-research"],
+	"ai-visibility-audit": geoSkillAllowedTools["ai-visibility-audit"],
+	"seo-report":          {"list_reports", "get_report", "save_report", "set_report_sharing", "list_report_templates"},
+}
 
-// loop2RequiredSkills is the exact closed set of 10 skills shipped in Closed Loop 2 (v0.2).
-var loop2RequiredSkills = []string{
-	"ai-prompt-research",
-	"ai-visibility-audit",
+// reportDeliverySkills are the analysis skills whose spec 50 section 5.4 B
+// row says they deliver via seo-report (rows 3-8 and 10).
+var reportDeliverySkills = []string{
+	"keyword-research",
+	"keyword-clustering",
 	"competitive-landscape",
 	"competitor-analysis",
-	"keyword-clustering",
-	"keyword-research",
 	"link-prospecting",
 	"seo-audit",
-	"seo-coach",
-	"seo-project-setup",
+	"ai-visibility-audit",
 }
 
-// loop3BannedToolIdentifiers must not appear anywhere in Loop 2 SKILL.md files.
-var loop3BannedToolIdentifiers = []string{
+// reportShapeSkills must carry the canonical in-chat report labels and the
+// `pick` row convention in their supporting data tables.
+var reportShapeSkills = []string{
+	"keyword-research",
+	"keyword-clustering",
+	"competitive-landscape",
+	"competitor-analysis",
+	"link-prospecting",
+}
+
+// canonicalReportLabels are the in-chat report labels reportShapeSkills share.
+var canonicalReportLabels = []string{
+	"**Verdict**",
+	"**The moves**",
+	"**Facts**",
+	"**Do this**",
+	"**Why**",
+	"**How this report was made**",
+}
+
+// seoReportRequiredMentions are the tools and delivery rules seo-report must state.
+var seoReportRequiredMentions = []string{
+	"list_reports",
+	"get_report",
 	"save_report",
-	"get_search_console_performance",
-	"get_ranked_keywords",
+	"set_report_sharing",
+	"list_report_templates",
+	"local loopback revocable link",
+	"quasarank report export-html <report-id> --project <project-id>",
+	"</html>",
+	"512,000",
 }
 
-// geoSkillAllowedTools locks the exact Spec §5.2 tool sets for the two Loop 2 GEO skills.
+// codexDefaultPrompts are the 5 full-suite Codex starter prompts (D30).
+var codexDefaultPrompts = []string{
+	"Set up my project in Quasarank and connect Search Console and GA4.",
+	"Run a site audit and give me the 1-3 fixes that matter most.",
+	"Find striking-distance keywords in Search Console and plan content for them.",
+	"Check our AI search visibility and recommend GEO improvements.",
+	"Summarize this month's SEO and GEO results as a saved Quasarank report.",
+}
+
+// geoSkillAllowedTools locks the exact tool sets of the two GEO skills (spec 50 section 5.4 B, rows 9-10).
 var geoSkillAllowedTools = map[string][]string{
 	"ai-prompt-research": {
 		"list_projects",
@@ -58,6 +118,7 @@ var geoSkillAllowedTools = map[string][]string{
 		"generate_ai_visibility_prompts",
 		"explore_prompt",
 		"list_saved_keywords",
+		"get_search_console_performance",
 	},
 	"ai-visibility-audit": {
 		"list_projects",
@@ -77,11 +138,26 @@ var geoSkillAllowedTools = map[string][]string{
 		"explore_prompt",
 		"get_serp_results",
 		"get_backlinks_overview",
+		"get_ranked_keywords",
 	},
 }
 
+// firstPartySkillTools are the Search Console, GA4 and IndexNow tools each
+// listed skill must cite (spec 50 section 5.4 B, final v1.0.0 tool column).
+var firstPartySkillTools = map[string][]string{
+	"seo-project-setup": {"list_search_console_sites", "set_search_console_site", "get_search_console_performance",
+		"list_google_analytics_properties", "set_google_analytics_property"},
+	"seo-audit":             {"get_search_console_performance", "inspect_urls", "submit_indexnow_urls", "get_search_opportunities"},
+	"seo-coach":             {"get_search_console_performance"},
+	"keyword-research":      {"get_search_console_performance"},
+	"keyword-clustering":    {"get_search_console_performance"},
+	"competitive-landscape": {"get_search_console_performance"},
+	"competitor-analysis":   {"get_search_console_performance"},
+	"ai-prompt-research":    {"get_search_console_performance"},
+}
+
 const (
-	pluginVersion  = "0.1.1"
+	pluginVersion  = "1.0.0"
 	pluginName     = "quasarank"
 	httpMCPURL     = "http://127.0.0.1:7810/mcp"
 	pngSignature   = "\x89PNG\r\n\x1a\n"
@@ -92,7 +168,7 @@ const (
 var hostedDomains = []string{"open" + "seo.so", "every.app"}
 
 // bannedB2CPhrases are lower-cased e-commerce and B2C Local SEO claims that
-// must never ship in plugins/ (B2B SaaS SEO and GEO scope only).
+// must never ship in plugins/ (SEO and GEO workbench scope only).
 var bannedB2CPhrases = []string{"local seo", "local-seo", "google maps", "shopify", "storefront", "e-commerce", "ecommerce"}
 
 // toolIdentifierPattern matches MCP tool-shaped identifiers inside code spans.
@@ -116,8 +192,9 @@ type pluginManifest struct {
 	Skills     string `json:"skills"`
 	MCPServers string `json:"mcpServers"`
 	Interface  *struct {
-		ComposerIcon string `json:"composerIcon"`
-		Logo         string `json:"logo"`
+		ComposerIcon  string   `json:"composerIcon"`
+		Logo          string   `json:"logo"`
+		DefaultPrompt []string `json:"defaultPrompt"`
 	} `json:"interface"`
 }
 
@@ -278,6 +355,15 @@ func TestPluginsAndSkillsSyncIntegrity(t *testing.T) {
 				requirePluginPath(t, root, rel, "interface.composerIcon", m.Interface.ComposerIcon, false)
 				requirePluginPath(t, root, rel, "interface.logo", m.Interface.Logo, false)
 			}
+			if rel == ".codex-plugin/plugin.json" {
+				if m.Interface == nil || !slices.Equal(m.Interface.DefaultPrompt, codexDefaultPrompts) {
+					var got []string
+					if m.Interface != nil {
+						got = m.Interface.DefaultPrompt
+					}
+					t.Errorf("%s: interface.defaultPrompt = %q, want the %d full-suite prompts %q", rel, got, len(codexDefaultPrompts), codexDefaultPrompts)
+				}
+			}
 			if icons == 0 {
 				t.Errorf("%s: references no icon, logo, or interface icons", rel)
 			}
@@ -398,27 +484,18 @@ func TestPluginsAndSkillsSyncIntegrity(t *testing.T) {
 				}
 			}
 		}
-		for _, slug := range slugs {
-			if !slices.Contains(CanonicalSkillSlugs, slug) {
-				t.Errorf("skills/%s is not a canonical skill slug", slug)
-			}
+		if len(CanonicalSkillSlugs) != 11 || !slices.IsSorted(CanonicalSkillSlugs) {
+			t.Fatalf("CanonicalSkillSlugs must be the sorted 11-skill v1.0.0 set, got %d: %v", len(CanonicalSkillSlugs), CanonicalSkillSlugs)
 		}
-		for _, slug := range loop1RequiredSkills {
-			if !slices.Contains(slugs, slug) {
-				t.Errorf("required Loop 1 skill skills/%s is missing", slug)
-			}
+		if !slices.Equal(slugs, CanonicalSkillSlugs) {
+			t.Errorf("skills/ = %v, want exactly the 11 canonical skills %v", slugs, CanonicalSkillSlugs)
 		}
-		if len(slugs) != len(loop2RequiredSkills) {
-			t.Errorf("Loop 2 skills/ has %d skills (%v), want exact %d (%v)", len(slugs), slugs, len(loop2RequiredSkills), loop2RequiredSkills)
-		}
-		for _, slug := range loop2RequiredSkills {
-			if !slices.Contains(slugs, slug) {
-				t.Errorf("required Loop 2 skill skills/%s is missing", slug)
-			}
+		if len(skillPrimaryTools) != len(CanonicalSkillSlugs) {
+			t.Errorf("skillPrimaryTools covers %d skills, want %d", len(skillPrimaryTools), len(CanonicalSkillSlugs))
 		}
 
 		forbiddenRoot := "/opt/" + "01-prod/"
-		forbiddenBrandDomain := "quasarank" + ".com"
+		forbiddenBrandDomains := []string{"quasarank" + ".com", "quasarank" + ".cn"}
 		for _, slug := range slugs {
 			path := filepath.Join(root, "skills", slug, "SKILL.md")
 			info, err := os.Lstat(path)
@@ -457,16 +534,16 @@ func TestPluginsAndSkillsSyncIntegrity(t *testing.T) {
 			if bannedAEOPattern.MatchString(text) {
 				t.Errorf("skills/%s/SKILL.md uses forbidden AEO terminology; use GEO exclusively", slug)
 			}
-			if strings.Contains(lowerText, forbiddenBrandDomain) || externalURLPattern.MatchString(text) {
-				t.Errorf("skills/%s/SKILL.md contains a forbidden external URL or hosted domain", slug)
+			if externalURLPattern.MatchString(text) {
+				t.Errorf("skills/%s/SKILL.md contains a forbidden external URL", slug)
+			}
+			for _, domain := range forbiddenBrandDomains {
+				if strings.Contains(lowerText, domain) {
+					t.Errorf("skills/%s/SKILL.md references hosted domain %q", slug, domain)
+				}
 			}
 			if bannedWhoamiRe.MatchString(text) {
 				t.Errorf("skills/%s/SKILL.md references retired tool whoami", slug)
-			}
-			for _, bannedTool := range loop3BannedToolIdentifiers {
-				if strings.Contains(lowerText, strings.ToLower(bannedTool)) {
-					t.Errorf("skills/%s/SKILL.md references Loop 3 tool identifier %q", slug, bannedTool)
-				}
 			}
 			extracted := extractToolIdentifiers(text)
 			for _, name := range extracted {
@@ -474,27 +551,68 @@ func TestPluginsAndSkillsSyncIntegrity(t *testing.T) {
 					t.Errorf("skills/%s/SKILL.md references unregistered tool `%s`", slug, name)
 				}
 			}
-			if allowed, isGEOSkill := geoSkillAllowedTools[slug]; isGEOSkill {
-				if strings.Contains(lowerText, "seo-report") {
-					t.Errorf("skills/%s/SKILL.md must not reference seo-report in Loop 2", slug)
+			for _, wantTool := range skillPrimaryTools[slug] {
+				if !slices.Contains(extracted, wantTool) {
+					t.Errorf("skills/%s/SKILL.md does not cite spec 5.4 B primary tool `%s`", slug, wantTool)
 				}
+			}
+			for _, wantTool := range firstPartySkillTools[slug] {
+				if !slices.Contains(extracted, wantTool) {
+					t.Errorf("skills/%s/SKILL.md does not cite first-party tool `%s`", slug, wantTool)
+				}
+			}
+			if slices.Contains(reportDeliverySkills, slug) && !strings.Contains(text, "`seo-report`") {
+				t.Errorf("skills/%s/SKILL.md does not deliver via `seo-report`", slug)
+			}
+			if slices.Contains(reportShapeSkills, slug) {
+				for _, label := range canonicalReportLabels {
+					if !strings.Contains(text, label) {
+						t.Errorf("skills/%s/SKILL.md missing canonical report label %q", slug, label)
+					}
+				}
+				if !strings.Contains(text, "`pick`") {
+					t.Errorf("skills/%s/SKILL.md must document marking `pick` rows first in supporting data tables", slug)
+				}
+			}
+			if slug == "seo-report" {
+				for _, mention := range seoReportRequiredMentions {
+					if !strings.Contains(text, mention) {
+						t.Errorf("skills/seo-report/SKILL.md does not mention %q", mention)
+					}
+				}
+			}
+			if allowed, isGEOSkill := geoSkillAllowedTools[slug]; isGEOSkill {
 				seen := make(map[string]bool, len(extracted))
 				for _, name := range extracted {
 					seen[name] = true
 					if !slices.Contains(allowed, name) {
-						t.Errorf("skills/%s/SKILL.md references tool `%s` outside its Spec 5.2 allowlist", slug, name)
+						t.Errorf("skills/%s/SKILL.md references tool `%s` outside its spec 50 section 5.4 B allowlist", slug, name)
 					}
 				}
 				for _, wantTool := range allowed {
 					if !seen[wantTool] {
-						t.Errorf("skills/%s/SKILL.md does not reference required Spec 5.2 tool `%s`", slug, wantTool)
+						t.Errorf("skills/%s/SKILL.md does not reference required spec 50 section 5.4 B tool `%s`", slug, wantTool)
 					}
 				}
 			}
 			if slug == "seo-coach" {
-				for _, skillSlug := range loop2RequiredSkills {
-					if !strings.Contains(text, skillSlug) {
-						t.Errorf("skills/seo-coach/SKILL.md does not route to Loop 2 skill %q", skillSlug)
+				if !strings.Contains(text, "GSC and IndexNow are available") {
+					t.Error("skills/seo-coach/SKILL.md lacks the first-party guardrail: GSC and IndexNow are available")
+				}
+				// A20-9: GA4 ships with the ga4 group, so the coach no longer withholds it.
+				if strings.Contains(text, "promise GA4") {
+					t.Error("skills/seo-coach/SKILL.md still tells agents not to promise GA4")
+				}
+				// A30-7: rank tracking ships with the rank_tracking group.
+				if strings.Contains(lowerText, "daily rank tracking") {
+					t.Error("skills/seo-coach/SKILL.md still withholds rank tracking")
+				}
+				if strings.Contains(text, "reports yet") || strings.Contains(text, "v0.2") {
+					t.Error("skills/seo-coach/SKILL.md still describes the pre-1.0.0 skill set or withholds seo-report")
+				}
+				for _, skillSlug := range CanonicalSkillSlugs {
+					if !strings.Contains(text, "`"+skillSlug+"`") {
+						t.Errorf("skills/seo-coach/SKILL.md does not route to skill `%s`", skillSlug)
 					}
 				}
 			}
@@ -502,9 +620,9 @@ func TestPluginsAndSkillsSyncIntegrity(t *testing.T) {
 	})
 
 	t.Run("extractor_flags_dead_tools", func(t *testing.T) {
-		sample := "Call `whoami` first.\n\n```text\nthen save_report(keyword)\n```\nKeep `run_site_audit` and `{ appendResearchLog: { summary } }`.\n"
+		sample := "Call `whoami` first.\n\n```text\nthen get_unregistered_tool(keyword)\n```\nKeep `run_site_audit` and `{ appendResearchLog: { summary } }`.\n"
 		got := extractToolIdentifiers(sample)
-		want := []string{"save_report", "whoami", "run_site_audit"}
+		want := []string{"get_unregistered_tool", "whoami", "run_site_audit"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("extractToolIdentifiers = %q, want %q", got, want)
 		}
@@ -516,10 +634,13 @@ func TestPluginsAndSkillsSyncIntegrity(t *testing.T) {
 		for _, def := range reg.List(ListOptions{IncludeWidgets: true}) {
 			registered[def.Name] = true
 		}
-		for _, dead := range []string{"whoami", "save_report"} {
+		for _, dead := range []string{"whoami", "get_unregistered_tool"} {
 			if registered[dead] {
-				t.Errorf("%s must not be registered in Closed Loop 2", dead)
+				t.Errorf("%s must not be registered", dead)
 			}
+		}
+		if !registered["save_report"] {
+			t.Error("save_report must be registered by the reports group")
 		}
 		if !registered["run_site_audit"] {
 			t.Error("run_site_audit must be registered")
@@ -527,12 +648,12 @@ func TestPluginsAndSkillsSyncIntegrity(t *testing.T) {
 	})
 }
 
-// TestPluginManifests_UseB2BSaaSPositioning locks the B2B SaaS positioning
-// copy in all three client manifests.
-func TestPluginManifests_UseB2BSaaSPositioning(t *testing.T) {
+// TestPluginManifests_UseWorkbenchPositioning locks the open-source workbench
+// positioning copy in all three client manifests.
+func TestPluginManifests_UseWorkbenchPositioning(t *testing.T) {
 	const (
-		wantDescription      = "SEO & GEO for B2B SaaS: keyword research, competitor analysis, technical site audits, rank tracking, AI visibility, GSC/GA4, and sandboxed HTML reports."
-		wantShortDescription = "SEO & GEO research tools for B2B SaaS."
+		wantDescription      = "Open-source SEO & GEO workbench: technical site audits, keyword research, competitor analysis, rank tracking, AI visibility, GSC/GA4, and sandboxed HTML reports."
+		wantShortDescription = "Open-source SEO & GEO audit and research tools."
 	)
 	root := pluginsRoot(t)
 	for _, client := range []string{".claude-plugin", ".cursor-plugin", ".codex-plugin"} {

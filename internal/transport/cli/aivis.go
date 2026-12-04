@@ -189,7 +189,7 @@ func sanitizeAIVisCLIError(cfg config.Config, err error) error {
 func newAIVisCmd(deps Deps, gf *globalFlags) *cobra.Command {
 	aivisCmd := &cobra.Command{
 		Use:   "aivis",
-		Short: "Track and analyze B2B AI search visibility across generative engines",
+		Short: "Track and analyze AI search visibility across generative engines",
 	}
 
 	aivisCmd.AddCommand(
@@ -771,7 +771,7 @@ func newAIVisPromptsGenerateCmd(deps Deps, gf *globalFlags) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "generate",
-		Short: "Generate B2B buyer prompt suggestions using the configured LLM (saves nothing)",
+		Short: "Generate buyer prompt suggestions using the configured LLM (saves nothing)",
 		Args:  validationArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := commandContext(cmd)

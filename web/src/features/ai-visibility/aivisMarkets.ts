@@ -1,6 +1,6 @@
 import type { MarketOption } from '../../lib/markets';
 
-export interface ExtendedMarketOption extends MarketOption {
+interface ExtendedMarketOption extends MarketOption {
   shortLabel: string;
   googleAdsOnly: boolean;
 }
@@ -361,7 +361,7 @@ export function getAnyMarketByLocationCode(locationCode: number): ExtendedMarket
 }
 
 // Synced 1:1 with quasarank/internal/app/aivis/types.go (36 Claude web search countries).
-export const CLAUDE_ALLOWED_COUNTRIES: readonly string[] = [
+const CLAUDE_ALLOWED_COUNTRIES: readonly string[] = [
   'AR',
   'AT',
   'AU',

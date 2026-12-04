@@ -1,0 +1,15 @@
+{
+  "vendor": "google_oauth",
+  "name": "token-exchange-no-refresh-200",
+  "provenance": "Google OAuth 2.0 token/userinfo/revoke reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/token",
+    "headers": {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+    "body": {"access_token":"ya29-synthetic-access","expires_in":3599,"token_type":"Bearer"}
+  }
+}

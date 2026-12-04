@@ -126,6 +126,17 @@ type ProjectContext struct {
 	Competitors     []Competitor       `json:"competitors"`
 	KeyPages        []KeyPage          `json:"key_pages"`
 	ResearchLog     []ResearchLogEntry `json:"research_log"`
+	// ReportTemplates lists the built-in and project report templates visible to
+	// the project. It is always a non-nil slice, so the JSON is [] rather than null.
+	ReportTemplates []ReportTemplateSummary `json:"report_templates"`
+}
+
+// ReportTemplateSummary is the compact report template entry surfaced in the
+// project context and its Markdown digest.
+type ReportTemplateSummary struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
 }
 
 // CompetitorInput carries a caller-supplied competitor entry for add_competitors or onboarding.

@@ -1382,10 +1382,10 @@ func TestWebsiteService_FaultTolerantVerificationAndSaveSemantics(t *testing.T) 
 
 		seeder := &fakeTrackingSeeder{prepareResult: true}
 		svc := projctx.NewWebsiteService(projctx.WebsiteServiceOptions{
-			Projects: b.projSvc,
-			Store:    b.store,
+			Projects:       b.projSvc,
+			Store:          b.store,
+			TrackingSeeder: seeder,
 		})
-		svc.SetTrackingSeeder(seeder)
 
 		// Create project with an initial Step 1 brand_name that MUST be overwritten while preserving projects.name.
 		proj := b.createProject(t, "Workspace Name Preserved")

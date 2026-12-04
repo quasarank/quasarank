@@ -32,7 +32,7 @@ import {
   type ReferringDomainsFilterDraft,
 } from './backlinksValidation';
 
-export interface ReferringDomainsTabProps {
+interface ReferringDomainsTabProps {
   projectId: string;
   target: string;
   scope: BacklinksScope;

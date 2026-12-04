@@ -1,0 +1,35 @@
+/* Dark theme for MCP hosts that report hostContext.theme "dark" (spec 5.3 D.5).
+   The widget uses a small set of utility classes; these overrides remap them. */
+html[data-theme="quasarank-dark"] {
+  color-scheme: dark;
+}
+html[data-theme="quasarank-dark"] body {
+  background-color: #0f172a;
+  color: #e2e8f0;
+}
+html[data-theme="quasarank-dark"] .bg-white,
+html[data-theme="quasarank-dark"] .bg-slate-50,
+html[data-theme="quasarank-dark"] .bg-slate-100 {
+  background-color: #1e293b;
+}
+html[data-theme="quasarank-dark"] .border-slate-100,
+html[data-theme="quasarank-dark"] .border-slate-200,
+html[data-theme="quasarank-dark"] .border-slate-300 {
+  border-color: #334155;
+}
+html[data-theme="quasarank-dark"] .text-slate-900,
+html[data-theme="quasarank-dark"] .text-slate-800,
+html[data-theme="quasarank-dark"] .text-slate-700 {
+  color: #e2e8f0;
+}
+html[data-theme="quasarank-dark"] .text-slate-600,
+html[data-theme="quasarank-dark"] .text-slate-500 {
+  color: #94a3b8;
+}
+html[data-theme="quasarank-dark"] .text-blue-700 {
+  color: #93c5fd;
+}
+html[data-theme="quasarank-dark"] .bg-slate-900 {
+  background-color: #e2e8f0;
+  color: #0f172a;
+}

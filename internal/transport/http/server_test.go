@@ -261,10 +261,9 @@ func TestBootstrapToken_QueryAndPostCookieExchangeAnd401(t *testing.T) {
 func TestSSE_ExemptsWriteTimeoutAndEmitsHeartbeats(t *testing.T) {
 	t.Parallel()
 
-	// Assert default HeartbeatInterval == 15 * time.Second
-	defaultSrv := newTestServer(t, httpserver.Options{})
-	if got := defaultSrv.HeartbeatInterval(); got != 15*time.Second {
-		t.Fatalf("default HeartbeatInterval = %v, want 15s", got)
+	// Assert the default SSE heartbeat interval NewServer falls back to is 15s.
+	if httpserver.DefaultHeartbeatInterval != 15*time.Second {
+		t.Fatalf("DefaultHeartbeatInterval = %v, want 15s", httpserver.DefaultHeartbeatInterval)
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -371,18 +370,16 @@ func TestSSE_ExemptsWriteTimeoutAndEmitsHeartbeats(t *testing.T) {
 func TestGracefulShutdown_CancelsAndClosesCleanly(t *testing.T) {
 	t.Parallel()
 
-	cfg := config.DefaultConfig()
-	cfg.Server.Host = "127.0.0.1"
-	cfg.Server.Port = 0
-
-	srv := newTestServer(t, httpserver.Options{
-		Config: cfg,
-	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen error = %v", err)
+	}
+	srv := newTestServer(t, httpserver.Options{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- srv.Start(ctx)
+		errCh <- srv.Serve(ctx, ln)
 	}()
 
 	time.Sleep(50 * time.Millisecond)
@@ -391,10 +388,10 @@ func TestGracefulShutdown_CancelsAndClosesCleanly(t *testing.T) {
 	select {
 	case err := <-errCh:
 		if err != nil {
-			t.Fatalf("Start(ctx) returned error = %v, want nil", err)
+			t.Fatalf("Serve(ctx) returned error = %v, want nil", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Start(ctx) did not shut down within 2 seconds")
+		t.Fatal("Serve(ctx) did not shut down within 2 seconds")
 	}
 }
 

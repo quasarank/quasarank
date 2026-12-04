@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/quasarank/quasarank/internal/app/backlinks"
+	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
@@ -15,10 +16,6 @@ import (
 // tools. Nil services are allowed for listing; handlers require a non-nil Backlinks.
 type BacklinksToolDeps struct {
 	Backlinks *backlinks.Service
-	// ProjectLookup, when set, rejects unknown project IDs with not_found
-	// before invoking the backlinks service. NewDefaultRegistry fills it from
-	// ProjectToolDeps.Projects.
-	ProjectLookup ProjectGetter
 }
 
 const (
@@ -39,11 +36,12 @@ var (
 )
 
 // BacklinksTools returns the Group 3 domain_serp backlinks tool definitions.
-// Constructing and listing them never dereferences deps.
-func BacklinksTools(deps BacklinksToolDeps) []ToolDefinition {
+// Constructing and listing them never dereferences deps or projects.
+func BacklinksTools(deps BacklinksToolDeps, projects *projects.Service) []ToolDefinition {
+	lookup := projectLookup(projects)
 	return []ToolDefinition{
-		getBacklinksOverviewTool(deps),
-		getBacklinksProfileTool(deps),
+		getBacklinksOverviewTool(deps, lookup),
+		getBacklinksProfileTool(deps, lookup),
 	}
 }
 
@@ -451,7 +449,7 @@ type getBacklinksOverviewArgs struct {
 	HideSpam  *bool   `json:"hideSpam"`
 }
 
-func getBacklinksOverviewTool(deps BacklinksToolDeps) ToolDefinition {
+func getBacklinksOverviewTool(deps BacklinksToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "get_backlinks_overview",
 		Title: "Get backlinks overview",
@@ -517,7 +515,7 @@ func getBacklinksOverviewTool(deps BacklinksToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Backlinks == nil {
@@ -626,7 +624,7 @@ func validateBacklinksProfileFilters(issues *InputIssues, f *backlinksProfileFil
 	}
 }
 
-func getBacklinksProfileTool(deps BacklinksToolDeps) ToolDefinition {
+func getBacklinksProfileTool(deps BacklinksToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "get_backlinks_profile",
 		Title: "Get backlinks profile",
@@ -691,7 +689,7 @@ func getBacklinksProfileTool(deps BacklinksToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Backlinks == nil {

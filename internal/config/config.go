@@ -333,11 +333,7 @@ func DefaultConfig() Config {
 	}
 }
 
-// DefaultCapabilities returns a fresh copy of the default 6-slot placeholder capability modes.
-func DefaultCapabilities() map[string]CapabilitySlotConfig {
-	return defaultCapabilities()
-}
-
+// defaultCapabilities returns a fresh copy of the default 6-slot placeholder capability modes.
 func defaultCapabilities() map[string]CapabilitySlotConfig {
 	return map[string]CapabilitySlotConfig{
 		"audit.page_analyzer_ext":    {Mode: ModeStub},

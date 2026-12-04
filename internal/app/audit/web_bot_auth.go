@@ -139,15 +139,6 @@ func (s *WebBotAuthSigner) Enabled() bool {
 	return s.current().enabled()
 }
 
-// SignatureAgentOrigin returns the advertised Signature-Agent origin, or "" when disabled.
-func (s *WebBotAuthSigner) SignatureAgentOrigin() string {
-	st := s.current()
-	if !st.enabled() {
-		return ""
-	}
-	return st.origin
-}
-
 // IsAllowedDirectoryHost reports whether a directory request's Host header is loopback
 // (127.0.0.1 or localhost, any valid port) or exactly the configured Signature-Agent origin
 // authority. The origin match does not depend on the JWK, so a reverse-proxied verifier sees

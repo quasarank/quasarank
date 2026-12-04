@@ -3,15 +3,21 @@ import {
   Activity,
   BookOpen,
   Briefcase,
+  ChartLine,
   Clock,
+  CodeXml,
   Compass,
   FileSearch,
+  FileText,
   FolderKanban,
   Globe,
   KeyRound,
+  LayoutDashboard,
   Link2,
+  Plug,
   Plus,
   Sparkles,
+  TrendingUp,
 } from 'lucide-react';
 import {
   createContext,
@@ -39,7 +45,7 @@ import { UnlockModal } from './UnlockModal';
 
 export const ACTIVE_PROJECT_STORAGE_KEY = 'lab.activeProjectId';
 
-export interface WorkspaceContextValue {
+interface WorkspaceContextValue {
   projects: Project[];
   projectsLoading: boolean;
   projectsError: Error | null;
@@ -144,6 +150,27 @@ export function AppShell() {
     };
   }, [urlBootstrapToken, queryClient]);
 
+  // The raw replaceState above only rewrites the address bar; the data router
+  // still holds ?token= in its own location, and a later functional
+  // setSearchParams would write it back. Strip it through the router as well,
+  // as useGoogleLinkReturn does for its return parameters.
+  useEffect(() => {
+    const search = new URLSearchParams(location.search);
+    if (!search.has('token')) {
+      return;
+    }
+    search.delete('token');
+    const nextSearch = search.toString();
+    void navigate(
+      {
+        pathname: location.pathname,
+        search: nextSearch ? `?${nextSearch}` : '',
+        hash: location.hash,
+      },
+      { replace: true },
+    );
+  }, [location.pathname, location.search, location.hash, navigate]);
+
   useEffect(() => {
     return onUnauthorized(() => {
       if (!exchangingToken) {
@@ -238,6 +265,22 @@ export function AppShell() {
         void navigate(`/projects/${nextId}/backlinks`);
       } else if (/^\/projects\/[^/]+\/ai-visibility(?:\/|$)/.test(location.pathname)) {
         void navigate(`/projects/${nextId}/ai-visibility`);
+      } else if (/^\/projects\/[^/]+\/search-performance(?:\/|$)/.test(location.pathname)) {
+        const tab = new URLSearchParams(location.search).get('tab');
+        void navigate(
+          `/projects/${nextId}/search-performance${tab ? `?tab=${encodeURIComponent(tab)}` : ''}`,
+        );
+      } else if (/^\/projects\/[^/]+\/integrations(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/integrations`);
+      } else if (/^\/projects\/[^/]+\/rank-tracking(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/rank-tracking`);
+      } else if (/^\/projects\/[^/]+\/dashboard(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/dashboard`);
+      } else if (/^\/projects\/[^/]+\/reports(?:\/|$)/.test(location.pathname)) {
+        // A report id belongs to the old project, so land on the new project's list.
+        void navigate(`/projects/${nextId}/reports`);
+      } else if (/^\/projects\/[^/]+\/embeds(?:\/|$)/.test(location.pathname)) {
+        void navigate(`/projects/${nextId}/embeds`);
       }
     }
   }
@@ -297,6 +340,18 @@ export function AppShell() {
   const aiVisibilityRoute = activeProject
     ? `/projects/${activeProject.id}/ai-visibility`
     : '/onboarding';
+  const searchPerformanceRoute = activeProject
+    ? `/projects/${activeProject.id}/search-performance`
+    : '/onboarding';
+  const integrationsRoute = activeProject
+    ? `/projects/${activeProject.id}/integrations`
+    : '/onboarding';
+  const rankTrackingRoute = activeProject
+    ? `/projects/${activeProject.id}/rank-tracking`
+    : '/onboarding';
+  const dashboardRoute = activeProject ? `/projects/${activeProject.id}/dashboard` : '/onboarding';
+  const reportsRoute = activeProject ? `/projects/${activeProject.id}/reports` : '/onboarding';
+  const embedsRoute = activeProject ? `/projects/${activeProject.id}/embeds` : '/onboarding';
 
   const sseDotClass =
     sseStatus === 'connected'
@@ -327,7 +382,7 @@ export function AppShell() {
               <div className="min-w-0 leading-tight">
                 <span className="block text-sm font-semibold tracking-tight">Quasarank Lite</span>
                 <span className="block text-[11px] font-medium text-slate-500">
-                  SEO &amp; GEO for B2B SaaS
+                  SEO &amp; GEO Workbench
                 </span>
               </div>
             </Link>
@@ -384,6 +439,13 @@ export function AppShell() {
           </div>
 
           <nav aria-label="Workspace navigation" className="flex-1 space-y-1 p-3">
+            <NavLink to={dashboardRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+                <span>Dashboard</span>
+              </span>
+            </NavLink>
+
             <NavLink to={contextRoute} className={navLinkClass}>
               <span className="flex items-center gap-2.5">
                 <BookOpen className="h-4 w-4" aria-hidden="true" />
@@ -423,6 +485,41 @@ export function AppShell() {
               <span className="flex items-center gap-2.5">
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
                 <span>AI Visibility</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={searchPerformanceRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <ChartLine className="h-4 w-4" aria-hidden="true" />
+                <span>Search Performance</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={rankTrackingRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <TrendingUp className="h-4 w-4" aria-hidden="true" />
+                <span>Rank Tracking</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={integrationsRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <Plug className="h-4 w-4" aria-hidden="true" />
+                <span>Integrations</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={reportsRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                <span>Reports</span>
+              </span>
+            </NavLink>
+
+            <NavLink to={embedsRoute} className={navLinkClass}>
+              <span className="flex items-center gap-2.5">
+                <CodeXml className="h-4 w-4" aria-hidden="true" />
+                <span>Embeds</span>
               </span>
             </NavLink>
 

@@ -1751,3 +1751,75 @@ func TestIsPreTransmissionNetworkError_DNSError(t *testing.T) {
 		t.Fatalf("expected io.ErrUnexpectedEOF not to be classified as pre-transmission")
 	}
 }
+
+// TestDataForSEOClient_FreeAuxDefaultConcurrency32 pins the default ProductFreeAux lane at 32
+// in-flight requests (no WithProductConcurrency override), so a rank check's 25 concurrent
+// task_get workers never queue behind the free-channel semaphore.
+func TestDataForSEOClient_FreeAuxDefaultConcurrency32(t *testing.T) {
+	const (
+		want    = 32
+		callers = want + 8
+	)
+	clk := fakeclock.New(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC))
+	store := newSQLiteTestSpendLedger(t)
+
+	var (
+		inFlight atomic.Int32
+		maxSeen  atomic.Int32
+		reached  = make(chan struct{})
+		release  = make(chan struct{})
+		once     sync.Once
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxSeen.Load()
+			if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur == want {
+			once.Do(func() { close(reached) })
+		}
+		<-release
+		inFlight.Add(-1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status_code":20000,"status_message":"Ok.","cost":0,"tasks":[{"id":"u1","status_code":20000,"status_message":"Ok.","cost":0,"result":[{"login":"acct@example.com"}]}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	client, _ := newTestDataForSEOClient(t, store, external.RuntimeSettings{
+		DataForSEOLogin:    "acct@example.com",
+		DataForSEOPassword: "canary-password",
+		DataForSEOBaseURL:  srv.URL,
+		SingleCallUSDLimit: 2.0,
+		DailyUSDLimit:      10.0,
+	}, clk)
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, callers)
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := client.DoFreeForTest(context.Background(), "/v3/appendix/user_data", http.MethodGet, nil, false, "appendix.user_data")
+			errCh <- err
+		}()
+	}
+
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+	}
+	close(release)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("free call failed: %v", err)
+		}
+	}
+	if got := maxSeen.Load(); got != want {
+		t.Fatalf("max concurrent ProductFreeAux requests = %d, want %d", got, want)
+	}
+}

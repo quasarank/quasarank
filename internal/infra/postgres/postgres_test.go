@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
 	"github.com/quasarank/quasarank/internal/testutil"
+	"github.com/quasarank/quasarank/migrations"
 )
 
 func TestMain(m *testing.M) {
@@ -29,16 +31,6 @@ func TestSanitizeNUL_StripsZeroBytesAndPreservesUTF8(t *testing.T) {
 
 	if gotClean := postgres.SanitizeNUL("plain-ascii-日本語"); gotClean != "plain-ascii-日本語" {
 		t.Fatalf("SanitizeNUL(clean) = %q, want unchanged", gotClean)
-	}
-
-	gotBytes := postgres.SanitizeNULBytes([]byte("a\x00b"))
-	wantBytes := []byte("ab")
-	if !bytes.Equal(gotBytes, wantBytes) {
-		t.Fatalf("SanitizeNULBytes() = %q, want %q", gotBytes, wantBytes)
-	}
-
-	if gotNil := postgres.SanitizeNULBytes(nil); len(gotNil) != 0 {
-		t.Fatalf("SanitizeNULBytes(nil) = %v, want empty", gotNil)
 	}
 }
 
@@ -299,15 +291,19 @@ func TestMigration00002_GateG1_UpDownUpAndConstraints(t *testing.T) {
 		t.Fatal("expected retired table public.app_settings not to exist after migration 00002")
 	}
 
-	var indexNowCols int
-	if err := pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM information_schema.columns
-		WHERE table_schema = 'public' AND table_name = 'projects' AND column_name = 'indexnow_key'
-	`).Scan(&indexNowCols); err != nil {
-		t.Fatalf("check projects.indexnow_key absence: %v", err)
+	// projects.indexnow_key belongs to 00008, so 00002's SQL (comments aside) must not declare it.
+	raw00002, err := fs.ReadFile(migrations.PostgresFS, "00002_projects_jobs_context.sql")
+	if err != nil {
+		t.Fatalf("read 00002 migration: %v", err)
 	}
-	if indexNowCols != 0 {
-		t.Fatalf("public.projects must not contain indexnow_key in 00002, found %d rows", indexNowCols)
+	for _, line := range strings.Split(string(raw00002), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "--") {
+			continue
+		}
+		if strings.Contains(trimmed, "indexnow_key") {
+			t.Fatalf("migration 00002 must not declare projects.indexnow_key (00008 owns it): %q", trimmed)
+		}
 	}
 
 	// Step 3: Verify built-in maintenance schedule seed

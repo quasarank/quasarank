@@ -1,0 +1,35 @@
+{
+  "vendor": "ga4",
+  "name": "quota-429",
+  "provenance": "Google Analytics Data API v1beta runReport reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v1beta/properties/123456:runReport",
+    "headers": {
+      "Authorization": "Bearer *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": [
+      "dateRanges.0.startDate",
+      "dateRanges.0.endDate",
+      "metrics",
+      "keepEmptyRows",
+      "returnPropertyQuota"
+    ]
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "Content-Type": "application/json",
+      "Retry-After": "120"
+    },
+    "body": {
+      "error": {
+        "code": 429,
+        "message": "Exhausted property tokens per hour for a property: 123456.",
+        "status": "RESOURCE_EXHAUSTED"
+      }
+    }
+  }
+}

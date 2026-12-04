@@ -1,0 +1,45 @@
+{
+  "vendor": "ga4",
+  "name": "service-disabled-403",
+  "provenance": "Google Analytics Data API v1beta runReport reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v1beta/properties/123456:runReport",
+    "headers": {
+      "Authorization": "Bearer *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": [
+      "dateRanges.0.startDate",
+      "dateRanges.0.endDate",
+      "metrics",
+      "keepEmptyRows",
+      "returnPropertyQuota"
+    ]
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": 403,
+        "message": "Google Analytics Data API has not been used in project 123456789012 before or it is disabled. Enable it in the Cloud console, then retry.",
+        "status": "PERMISSION_DENIED",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "reason": "SERVICE_DISABLED",
+            "domain": "googleapis.com",
+            "metadata": {
+              "service": "analyticsdata.googleapis.com",
+              "consumer": "projects/123456789012"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

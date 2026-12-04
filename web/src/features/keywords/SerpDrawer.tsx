@@ -18,7 +18,8 @@ import {
   type SerpCheckInput,
   type SerpCheckProcessingResponse,
 } from '../../lib/api';
-import { formatDisplayLocationName, formatUsd, safeExternalHref } from './keywordsUtils';
+import { safeExternalHref } from '../../lib/url';
+import { formatDisplayLocationName, formatUsd } from './keywordsUtils';
 
 export interface SerpDrawerTarget {
   keyword: string;
@@ -27,7 +28,7 @@ export interface SerpDrawerTarget {
   locationName?: string;
 }
 
-export interface SerpDrawerProps {
+interface SerpDrawerProps {
   projectId: string;
   target: SerpDrawerTarget | null;
   onClose: () => void;

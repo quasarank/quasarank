@@ -203,11 +203,6 @@ func (s *stubAIVisLLMClient) IsConfigured(context.Context) bool {
 	defer s.mu.Unlock()
 	return s.configured
 }
-func (s *stubAIVisLLMClient) setConfigured(v bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.configured = v
-}
 func (s *stubAIVisLLMClient) recordedFilterCalls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

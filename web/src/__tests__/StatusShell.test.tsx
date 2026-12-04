@@ -154,7 +154,7 @@ describe('StatusShell', () => {
     render(<App initialEntries={['/status']} />);
 
     expect(await screen.findByText('quasarank')).toBeInTheDocument();
-    expect(screen.getByText(/Quasarank Lite · SEO & GEO for B2B SaaS · workbench status · v0\.1\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/Quasarank Lite · SEO & GEO Workbench · status · v0\.1\.0/)).toBeInTheDocument();
     expect(screen.getByTestId('health-status-badge')).toHaveTextContent('ok');
     expect(screen.getByText('audit.page_analyzer_ext')).toBeInTheDocument();
     expect(screen.getByText('search.opportunity_scorer')).toBeInTheDocument();
@@ -295,7 +295,7 @@ describe('StatusShell', () => {
     render(<App initialEntries={['/status']} />);
 
     expect(await screen.findByText('quasarank')).toBeInTheDocument();
-    expect(screen.getByText('Quasarank Lite · SEO & GEO for B2B SaaS · workbench status · dev')).toBeInTheDocument();
+    expect(screen.getByText('Quasarank Lite · SEO & GEO Workbench · status · dev')).toBeInTheDocument();
     expect(screen.queryByText(/vdev/i)).not.toBeInTheDocument();
   });
 

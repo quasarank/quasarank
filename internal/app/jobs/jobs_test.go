@@ -2007,7 +2007,8 @@ func TestRepositoryAndEngine_CRUDCancelRetryTriggerAndProgress(t *testing.T) {
 			t.Fatalf("Retry queued job err = %v, want domain.ErrConflict", err)
 		}
 
-		// Execute handler that publishes progress, fails retryably once, then succeeds on retry.
+		// Execute handler that publishes progress, fails once with a plain (unclassified) error,
+		// which the engine retries by default, then succeeds on retry.
 		var attempts atomic.Int32
 		if err := eng.Register(funcHandler{
 			jobType: "crud_job_type",
@@ -2022,7 +2023,7 @@ func TestRepositoryAndEngine_CRUDCancelRetryTriggerAndProgress(t *testing.T) {
 					return jobs.Outcome{}, err
 				}
 				if n == 1 {
-					return jobs.Outcome{}, jobs.Retryable(errors.New("temporary hiccup"))
+					return jobs.Outcome{}, errors.New("temporary hiccup")
 				}
 				return jobs.Outcome{
 					Status:  jobs.StatusCompleted,
@@ -2041,7 +2042,7 @@ func TestRepositoryAndEngine_CRUDCancelRetryTriggerAndProgress(t *testing.T) {
 			t.Fatalf("GetJobWithSteps after retryable error: %v", err)
 		}
 		if afterFail.Status != jobs.StatusQueued || afterFail.AttemptCount != 1 || afterFail.NextPollAt == nil {
-			t.Fatalf("expected requeued with backoff after retryable error, got %+v", afterFail)
+			t.Fatalf("expected a plain handler error to be retried by default (requeued with backoff), got %+v", afterFail)
 		}
 
 		// Make next_poll_at due now and drain again to complete.

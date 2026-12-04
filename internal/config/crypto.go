@@ -170,19 +170,17 @@ func parseMasterKey(raw string) ([]byte, error) {
 // CrawlerAccessAAD isolates public.crawler_credentials ciphertexts from nil-AAD payloads.
 const CrawlerAccessAAD = "quasarank:crawler_access:v1"
 
-// EncryptSecret seals plaintext with AES-256-GCM and a fresh 12-byte random nonce,
-// returning an "enc:v1:<base64>" encoded payload with nil Additional Authenticated Data (AAD).
-func EncryptSecret(key []byte, plaintext string) (string, error) {
-	return EncryptSecretWithAAD(key, plaintext, nil)
-}
+// GoogleOAuthTokensAAD isolates gsc_connections and ga4_connections token ciphertexts
+// from nil-AAD and CrawlerAccessAAD payloads.
+const GoogleOAuthTokensAAD = "quasarank:google_oauth_tokens:v1"
 
-// DecryptSecret verifies and decrypts an "enc:v1:<base64>" AES-256-GCM payload sealed with nil AAD.
-func DecryptSecret(key []byte, encoded string) (string, error) {
-	return DecryptSecretWithAAD(key, encoded, nil)
-}
+// ReportShareTokenAAD isolates reports.share_token_enc ciphertexts (the retrievable
+// local loopback share token) from every other AAD domain and from nil-AAD payloads.
+const ReportShareTokenAAD = "quasarank:report_share_token:v1"
 
-// EncryptSecretWithAAD seals plaintext with AES-256-GCM bound to aad, returning an
-// "enc:v1:<base64>" payload that only DecryptSecretWithAAD with the identical aad can open.
+// EncryptSecretWithAAD seals plaintext with AES-256-GCM, a fresh 12-byte random nonce and
+// Additional Authenticated Data (AAD) aad, returning an "enc:v1:<base64>" payload that only
+// DecryptSecretWithAAD with the identical aad can open.
 func EncryptSecretWithAAD(key []byte, plaintext string, aad []byte) (string, error) {
 	if len(key) != masterKeySize {
 		return "", fmt.Errorf("master key must be %d bytes, got %d", masterKeySize, len(key))

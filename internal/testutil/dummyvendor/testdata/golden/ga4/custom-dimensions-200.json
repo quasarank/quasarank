@@ -1,0 +1,39 @@
+{
+  "vendor": "ga4",
+  "name": "custom-dimensions-200",
+  "provenance": "Google Analytics Admin API v1beta reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v1beta/properties/123456/customDimensions",
+    "query": [
+      "pageSize"
+    ],
+    "headers": {
+      "Authorization": "Bearer *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "customDimensions": [
+        {
+          "name": "properties/123456/customDimensions/2001",
+          "parameterName": "plan_tier",
+          "displayName": "Plan tier",
+          "description": "Subscription plan of the signed-in workspace",
+          "scope": "USER"
+        },
+        {
+          "name": "properties/123456/customDimensions/2002",
+          "parameterName": "content_group",
+          "displayName": "Content group",
+          "scope": "EVENT"
+        }
+      ]
+    }
+  }
+}

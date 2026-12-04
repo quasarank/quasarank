@@ -12,7 +12,7 @@ import {
   type PutCrawlerCredentialInput,
 } from '../../lib/api';
 
-export interface CrawlerCredentialsPanelProps {
+interface CrawlerCredentialsPanelProps {
   projectId: string;
   defaultHost?: string;
 }
@@ -216,7 +216,7 @@ export function CrawlerCredentialsPanel({ projectId, defaultHost }: CrawlerCrede
             Crawler Access Credentials
           </h3>
           <p className="mt-0.5 text-xs text-slate-500">
-            Per-host cookie access for staging environments, gated B2B documentation, or
+            Per-host cookie access for staging environments, gated documentation, or
             bot-protected sites. Secrets are encrypted at rest, replayed only over HTTPS to the
             exact host, and never shown again.
           </p>

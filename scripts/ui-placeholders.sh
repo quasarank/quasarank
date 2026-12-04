@@ -13,7 +13,7 @@ cat > "${UI_DIR}/dist/index.html" <<'HTML'
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>Quasarank Lite — SEO &amp; GEO for B2B SaaS</title>
+    <title>Quasarank Lite — Open-Source SEO &amp; GEO Workbench</title>
   </head>
   <body>
     <div id="root"></div>
@@ -30,6 +30,7 @@ cat > "${UI_DIR}/widget/index.html" <<'HTML'
   </head>
   <body>
     <div id="widget-root"></div>
+    <script type="module"></script>
   </body>
 </html>
 HTML

@@ -24,9 +24,15 @@ import (
 	"github.com/quasarank/quasarank/internal/app/backlinks"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
 	"github.com/quasarank/quasarank/internal/app/domainintel"
+	"github.com/quasarank/quasarank/internal/app/ga4"
+	"github.com/quasarank/quasarank/internal/app/google"
+	"github.com/quasarank/quasarank/internal/app/gsc"
+	"github.com/quasarank/quasarank/internal/app/indexnow"
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/app/keywords"
+	"github.com/quasarank/quasarank/internal/app/opportunities"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/app/rank"
 	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
@@ -34,6 +40,7 @@ import (
 	"github.com/quasarank/quasarank/internal/infra/filecache"
 	"github.com/quasarank/quasarank/internal/infra/netguard"
 	"github.com/quasarank/quasarank/internal/provider"
+	mcptransport "github.com/quasarank/quasarank/internal/transport/mcp"
 )
 
 const serviceName = "quasarank"
@@ -52,6 +59,11 @@ type Deps struct {
 	In                 io.Reader
 	Out                io.Writer
 	ErrOut             io.Writer
+	// FirstPartyEndpoints overrides the Google, Search Console and IndexNow endpoints (tests only).
+	FirstPartyEndpoints *FirstPartyEndpoints
+	// wiringObserver receives each composition root's wiring once it is built
+	// (tests only; see export_test.go).
+	wiringObserver func(compositionWiring)
 }
 
 func (d Deps) version() string {
@@ -189,7 +201,7 @@ func NewRootCmd(deps Deps) *cobra.Command {
 
 	rootCmd := &cobra.Command{
 		Use:           "quasarank",
-		Short:         "Quasarank SEO & GEO workbench CLI for B2B SaaS",
+		Short:         "Quasarank local-first SEO & GEO workbench CLI",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -228,6 +240,15 @@ func NewRootCmd(deps Deps) *cobra.Command {
 		newBacklinksCmd(deps, gf),
 		newDomainCmd(deps, gf),
 		newMCPCmd(deps, gf),
+		newGoogleCmd(deps, gf),
+		newGSCCmd(deps, gf),
+		newGA4Cmd(deps, gf),
+		newIndexNowCmd(deps, gf),
+		newRankCmd(deps, gf),
+		newDashboardCmd(deps, gf),
+		newReportCmd(deps, gf),
+		newTemplateCmd(deps, gf),
+		newEmbedCmd(deps, gf),
 	)
 
 	installDocsHelpFooter(rootCmd)
@@ -255,6 +276,16 @@ type dbServices struct {
 	aivisResearch    *aivis.PromptResearch
 	aivisExplorer    *aivis.PromptExplorer
 	aivisBrandLookup *aivis.BrandLookup
+	google           *google.Service
+	gsc              *gsc.Service
+	ga4              *ga4.Service
+	opportunities    *opportunities.Service
+	indexnow         *indexnow.Service
+	rank             rank.Service
+	// widgets is the process's one widget store (A50-8), shared by the MCP
+	// tools and the embed snapshot resolver.
+	widgets   *mcptransport.WidgetStore
+	reporting reportingRuntime
 }
 
 func (s *dbServices) Close() {
@@ -338,6 +369,7 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 	reg, err := newProviderRegistry(cfg, deps.AuditNetGuard, provider.LocalImplementations{
 		AIVisibilityEvaluator: aivis.NewLocalEvaluator(),
 		SearchDataEnricher:    extRT.serpEnricher,
+		OpportunityScorer:     opportunities.NewLocalScorer(),
 	})
 	if err != nil {
 		bundle.Close()
@@ -381,7 +413,8 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		bundle.Close()
 		return nil, fmt.Errorf("register site_audit handler: %w", err)
 	}
-	ctxSvc := projctx.NewService(bundle.Context, projectsSvc)
+	reportTemplates := newReportTemplates(bundle, projectsSvc)
+	ctxSvc := projctx.NewService(bundle.Context, projectsSvc, projctx.WithReportTemplates(reportTemplates))
 	aivisRT := newAIVisRuntime(aivisRuntimeOptions{
 		cfg:        cfg,
 		repo:       bundle.AIVisRepo,
@@ -415,6 +448,20 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		TrackingSeeder: aivis.NewWebsiteTrackingSeederAdapter(aivisRT.config, logger),
 		Logger:         logger,
 	})
+	firstParty, err := newFirstPartyRuntime(firstPartyRuntimeOptions{
+		cfg:       cfg,
+		deps:      deps,
+		bundle:    bundle,
+		cache:     cache,
+		masterKey: masterKey,
+		projects:  projectsSvc,
+		registry:  reg,
+		logger:    logger,
+	})
+	if err != nil {
+		bundle.Close()
+		return nil, err
+	}
 	locationCatalog := keywords.NewLocationCatalog(extRT.dfs, cache)
 	keywordsSvc := keywords.NewService(keywords.ServiceOptions{
 		Repo:        bundle.KeywordsRepo,
@@ -428,8 +475,24 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		},
 		WebsiteResearcher: websiteSvc,
 		TrackerTopics:     aivisRT.config,
+		GSCSeeds:          firstParty.seeds,
 		Logger:            logger,
 	})
+	rankRT := newRankRuntime(rankRuntimeOptions{
+		repo:         bundle.RankRepo,
+		projects:     projectsSvc,
+		keywordsRepo: bundle.KeywordsRepo,
+		keywords:     keywordsSvc,
+		external:     extRT,
+		jobsRepo:     jobsRepo,
+		jobsEngine:   jobsEngine,
+		events:       broker,
+		logger:       logger,
+	})
+	if err := jobsEngine.Register(rankRT.job); err != nil {
+		bundle.Close()
+		return nil, fmt.Errorf("register rank_check handler: %w", err)
+	}
 	aivisStateless := newAIVisStatelessRuntime(aivisStatelessRuntimeOptions{
 		repo:              bundle.AIVisRepo,
 		runtime:           aivisRT,
@@ -454,6 +517,19 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		Locations:   locationCatalog,
 		Logger:      logger,
 	})
+	widgets := mcptransport.NewWidgetStore(cache, projectsSvc, logger)
+	reporting := newReportingRuntime(reportingRuntimeOptions{
+		bundle:    bundle,
+		cache:     cache,
+		projects:  projectsSvc,
+		templates: reportTemplates,
+		masterKey: masterKey,
+		widgets:   widgets,
+		logger:    logger,
+		gsc:       firstParty.gsc,
+		ga4:       firstParty.ga4,
+		rank:      rankRT.service,
+	})
 
 	return &dbServices{
 		cfg:              cfg,
@@ -475,6 +551,14 @@ func openDBServicesWithOptions(ctx context.Context, cmd *cobra.Command, gf *glob
 		aivisResearch:    aivisStateless.research,
 		aivisExplorer:    aivisStateless.explorer,
 		aivisBrandLookup: aivisStateless.brandLookup,
+		google:           firstParty.google,
+		gsc:              firstParty.gsc,
+		ga4:              firstParty.ga4,
+		opportunities:    firstParty.opportunities,
+		indexnow:         firstParty.indexnow,
+		rank:             rankRT.service,
+		widgets:          widgets,
+		reporting:        reporting,
 	}, nil
 }
 
@@ -688,6 +772,7 @@ func newConfigCmd(deps Deps, gf *globalFlags) *cobra.Command {
 
 			reg, err := newProviderRegistry(cfg, nil, provider.LocalImplementations{
 				AIVisibilityEvaluator: aivis.NewLocalEvaluator(),
+				OpportunityScorer:     opportunities.NewLocalScorer(),
 			})
 			if err != nil {
 				return err

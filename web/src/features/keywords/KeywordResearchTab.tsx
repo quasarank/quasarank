@@ -89,7 +89,7 @@ function suggestionReasonLabel(reason: SuggestionReason): string {
   }
 }
 
-export interface KeywordResearchTabProps {
+interface KeywordResearchTabProps {
   projectId: string;
   defaultLocationCode: number;
   defaultLanguageCode: string;
@@ -837,7 +837,7 @@ export function KeywordResearchTab({
           </div>
         ) : (
           <p className="mt-2 text-xs text-slate-500">
-            No seed suggestions cached yet. Enter any B2B seed keyword or wildcard pattern below.
+            No seed suggestions cached yet. Enter any seed keyword or wildcard pattern below.
           </p>
         )}
       </section>

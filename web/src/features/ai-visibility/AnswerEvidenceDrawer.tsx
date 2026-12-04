@@ -22,8 +22,9 @@ import {
   type AIVisObservationRow,
   type AIVisTextSpan,
 } from '../../lib/api';
+import { safeExternalHref } from '../../lib/url';
 
-export const ENGINE_LABELS: Readonly<Record<AIVisEngine, string>> = {
+const ENGINE_LABELS: Readonly<Record<AIVisEngine, string>> = {
   chatgpt: 'ChatGPT',
   gemini: 'Gemini',
   google_ai_overview: 'Google AI Overview',
@@ -34,11 +35,6 @@ export const ENGINE_LABELS: Readonly<Record<AIVisEngine, string>> = {
 
 export function formatEngineLabel(engine: string): string {
   return (ENGINE_LABELS as Record<string, string>)[engine] ?? engine;
-}
-
-export interface HighlightSegment {
-  text: string;
-  highlighted: boolean;
 }
 
 /**
@@ -99,25 +95,14 @@ export function sliceHighlightSegments(
 }
 
 /**
- * Validates that a citation URL uses strictly http: or https: before rendering an external link.
+ * Validates a citation URL before rendering an external link. It delegates to
+ * the single sanitizer in lib/url.
  */
 export function isSafeHttpUrl(rawUrl: string | null | undefined): boolean {
-  if (!rawUrl) {
-    return false;
-  }
-  const trimmed = rawUrl.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return safeExternalHref(rawUrl) !== null;
 }
 
-export interface MentionExcerpt {
+interface MentionExcerpt {
   prefix: string;
   match: string;
   suffix: string;
@@ -275,7 +260,7 @@ function BrandMentionCard({ mention, answerText }: BrandMentionCardProps) {
   );
 }
 
-export interface AnswerEvidenceDrawerProps {
+interface AnswerEvidenceDrawerProps {
   projectId: string;
   promptId: string | null;
   initialRunId?: string | null;

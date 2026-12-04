@@ -1,6 +1,6 @@
 import type { AuditErrorCode, AuditPhase, IssueSeverity } from '../../lib/api';
 
-export interface AuditRuleSpec {
+interface AuditRuleSpec {
   code: string;
   severity: IssueSeverity;
   category: string;

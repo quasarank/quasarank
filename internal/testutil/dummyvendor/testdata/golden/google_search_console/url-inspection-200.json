@@ -1,0 +1,16 @@
+{
+  "vendor": "google_search_console",
+  "name": "url-inspection-200",
+  "provenance": "Search Console API v3 / URL Inspection API v1 reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v1/urlInspection/index:inspect",
+    "headers": {"Authorization": "Bearer *", "Content-Type": "application/json", "Accept": "application/json"},
+    "json_fields": ["siteUrl", "inspectionUrl"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"inspectionResult":{"inspectionResultLink":"https://search.example.com/search-console/inspect?resource_id=sc-domain:example.com&id=synthetic","indexStatusResult":{"verdict":"PASS","coverageState":"Submitted and indexed","robotsTxtState":"ALLOWED","indexingState":"INDEXING_ALLOWED","lastCrawlTime":"2026-11-28T08:15:42Z","pageFetchState":"SUCCESSFUL","googleCanonical":"https://www.example.com/pricing","userCanonical":"https://www.example.com/pricing","sitemap":["https://www.example.com/sitemap.xml"],"referringUrls":["https://www.example.com/"],"crawledAs":"MOBILE"},"mobileUsabilityResult":{"verdict":"PASS"},"richResultsResult":{"verdict":"PASS"}}}
+  }
+}

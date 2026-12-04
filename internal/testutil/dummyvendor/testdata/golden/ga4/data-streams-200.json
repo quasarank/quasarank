@@ -1,0 +1,48 @@
+{
+  "vendor": "ga4",
+  "name": "data-streams-200",
+  "provenance": "Google Analytics Admin API v1alpha reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v1alpha/properties/123456/dataStreams",
+    "query": [
+      "pageSize"
+    ],
+    "headers": {
+      "Authorization": "Bearer *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "dataStreams": [
+        {
+          "name": "properties/123456/dataStreams/7",
+          "type": "WEB_DATA_STREAM",
+          "displayName": "Acme Web",
+          "createTime": "2024-01-15T10:05:00.000Z",
+          "updateTime": "2026-09-12T14:00:00.000Z",
+          "webStreamData": {
+            "measurementId": "G-EXAMPLE0007",
+            "defaultUri": "https://www.example.com"
+          }
+        },
+        {
+          "name": "properties/123456/dataStreams/8",
+          "type": "ANDROID_APP_DATA_STREAM",
+          "displayName": "Acme Android",
+          "createTime": "2025-03-02T09:00:00.000Z",
+          "updateTime": "2025-03-02T09:00:00.000Z",
+          "androidAppStreamData": {
+            "firebaseAppId": "1:000000000000:android:0000example",
+            "packageName": "com.example.acme"
+          }
+        }
+      ]
+    }
+  }
+}

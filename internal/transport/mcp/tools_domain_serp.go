@@ -15,16 +15,12 @@ import (
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
-// DomainSerpToolDeps are the services behind the remaining 5 Group 3
-// domain_serp tools (completing Group 3 7/7 alongside BacklinksToolDeps).
+// DomainSerpToolDeps are the services behind the remaining 6 Group 3
+// domain_serp tools (completing Group 3 8/8 alongside BacklinksToolDeps).
 // Nil services are allowed for listing; handlers require their backing service.
 type DomainSerpToolDeps struct {
 	DomainIntel *domainintel.Service
 	Locations   *keywords.LocationCatalog
-	// ProjectLookup, when set, rejects unknown project IDs with not_found
-	// before invoking project-scoped domain_serp handlers. NewDefaultRegistry
-	// fills it from ProjectToolDeps.Projects.
-	ProjectLookup ProjectGetter
 }
 
 const (
@@ -51,15 +47,17 @@ var (
 	competitorSortFields  = []string{"visibility", "traffic_estimate", "avg_position", "keyword_count"}
 )
 
-// DomainSerpTools returns the remaining 5 Group 3 domain_serp tool definitions.
-// Constructing and listing them never dereferences deps.
-func DomainSerpTools(deps DomainSerpToolDeps) []ToolDefinition {
+// DomainSerpTools returns the remaining 6 Group 3 domain_serp tool definitions.
+// Constructing and listing them never dereferences deps or projects.
+func DomainSerpTools(deps DomainSerpToolDeps, projects *projects.Service) []ToolDefinition {
+	lookup := projectLookup(projects)
 	return []ToolDefinition{
-		getDomainOverviewTool(deps),
-		getDomainKeywordSuggestionsTool(deps),
-		getSerpResultsTool(deps),
+		getDomainOverviewTool(deps, lookup),
+		getDomainKeywordSuggestionsTool(deps, lookup),
+		getSerpResultsTool(deps, lookup),
 		searchSerpLocationsTool(deps),
-		findSerpCompetitorsTool(deps),
+		findSerpCompetitorsTool(deps, lookup),
+		getRankedKeywordsTool(deps, lookup),
 	}
 }
 
@@ -410,7 +408,7 @@ type getDomainOverviewArgs struct {
 	LanguageCode      *string `json:"languageCode"`
 }
 
-func getDomainOverviewTool(deps DomainSerpToolDeps) ToolDefinition {
+func getDomainOverviewTool(deps DomainSerpToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "get_domain_overview",
 		Title: "Get domain overview",
@@ -458,7 +456,7 @@ func getDomainOverviewTool(deps DomainSerpToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.DomainIntel == nil {
@@ -509,7 +507,7 @@ type getDomainKeywordSuggestionsArgs struct {
 	LanguageCode      *string `json:"languageCode"`
 }
 
-func getDomainKeywordSuggestionsTool(deps DomainSerpToolDeps) ToolDefinition {
+func getDomainKeywordSuggestionsTool(deps DomainSerpToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "get_domain_keyword_suggestions",
 		Title: "Get domain keyword suggestions",
@@ -553,7 +551,7 @@ func getDomainKeywordSuggestionsTool(deps DomainSerpToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.DomainIntel == nil {
@@ -623,7 +621,7 @@ type getSerpResultsArgs struct {
 	FinalURLs *bool               `json:"finalUrls"`
 }
 
-func getSerpResultsTool(deps DomainSerpToolDeps) ToolDefinition {
+func getSerpResultsTool(deps DomainSerpToolDeps, lookup ProjectGetter) ToolDefinition {
 	queryItemSchema := closedOp(map[string]any{
 		"keyword": map[string]any{
 			"type":        "string",
@@ -693,11 +691,12 @@ func getSerpResultsTool(deps DomainSerpToolDeps) ToolDefinition {
 					},
 				},
 			},
+			"resultId": map[string]any{"type": "string"},
 		}),
 		Group:             domainSerpGroup,
 		RequiresProjectID: true,
 		IsWrite:           true,
-		WidgetSource:      false,
+		WidgetSource:      true,
 		Annotations:       &ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false, OpenWorldHint: true},
 		Handler: func(ctx context.Context, args json.RawMessage) (ToolOutput, error) {
 			var in getSerpResultsArgs
@@ -726,7 +725,7 @@ func getSerpResultsTool(deps DomainSerpToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.DomainIntel == nil {
@@ -912,7 +911,7 @@ type findSerpCompetitorsArgs struct {
 	Offset            *int      `json:"offset"`
 }
 
-func findSerpCompetitorsTool(deps DomainSerpToolDeps) ToolDefinition {
+func findSerpCompetitorsTool(deps DomainSerpToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "find_serp_competitors",
 		Title: "Find SERP competitors",
@@ -1010,7 +1009,7 @@ func findSerpCompetitorsTool(deps DomainSerpToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.DomainIntel == nil {
@@ -1067,4 +1066,298 @@ func findSerpCompetitorsTool(deps DomainSerpToolDeps) ToolDefinition {
 			}, nil
 		},
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 6. get_ranked_keywords
+
+const (
+	maxRankedKeywordResultTypes = 5
+	maxRankedKeywordBrandTerms  = 10
+	maxRankedKeywordBrandRunes  = 80
+	maxRankedKeywordRank        = 100
+	maxRankedKeywordLimit       = 100
+	maxRankedKeywordOffset      = 1000
+)
+
+var (
+	rankedKeywordResultTypes = []string{"organic", "paid", "featured_snippet", "local_pack", "ai_overview_reference"}
+	// rankedKeywordDefaultTypes is the MCP default; the UI keeps its own.
+	rankedKeywordDefaultTypes = []string{"organic", "paid"}
+	rankedKeywordSortFields   = []string{"rank", "search_volume", "traffic_estimate", "cpc"}
+	// rankedKeywordSortModes translates MCP sortBy keys to domainintel sort modes.
+	rankedKeywordSortModes = map[string]string{
+		"rank":             "rank",
+		"search_volume":    "volume",
+		"traffic_estimate": "traffic",
+		"cpc":              "cpc",
+	}
+	rankedKeywordHeaders = []string{"rank", "keyword", "type", "volume", "kd", "cpc", "traffic", "relative url"}
+)
+
+type getRankedKeywordsArgs struct {
+	ProjectID         string    `json:"projectId"`
+	Target            string    `json:"target"`
+	Scope             *string   `json:"scope"`
+	Market            *string   `json:"market"`
+	LocationCode      *int      `json:"locationCode"`
+	LanguageCode      *string   `json:"languageCode"`
+	ResultTypes       *[]string `json:"resultTypes"`
+	IncludeSubdomains *bool     `json:"includeSubdomains"`
+	MinSearchVolume   *int      `json:"minSearchVolume"`
+	MaxRank           *int      `json:"maxRank"`
+	ExcludeBrandTerms *[]string `json:"excludeBrandTerms"`
+	SortBy            *string   `json:"sortBy"`
+	Limit             *int      `json:"limit"`
+	Offset            *int      `json:"offset"`
+}
+
+type rankedKeywordDTO struct {
+	Keyword           string   `json:"keyword"`
+	ItemType          string   `json:"itemType"`
+	Rank              *int     `json:"rank"`
+	URL               string   `json:"url"`
+	RelativeURL       string   `json:"relativeUrl"`
+	Title             string   `json:"title"`
+	SearchVolume      *int     `json:"searchVolume"`
+	CPC               *float64 `json:"cpc"`
+	Competition       *float64 `json:"competition"`
+	KeywordDifficulty *int     `json:"keywordDifficulty"`
+	Intent            string   `json:"intent"`
+	TrafficEstimate   *float64 `json:"trafficEstimate"`
+}
+
+// getRankedKeywordsToolOutput is the MCP page. It always carries limit and
+// offset and never the UI page/pageSize keys of domainintel.RankedKeywordsPage.
+type getRankedKeywordsToolOutput struct {
+	Domain        string             `json:"domain"`
+	DisplayTarget string             `json:"displayTarget"`
+	Scope         string             `json:"scope"`
+	Keywords      []rankedKeywordDTO `json:"keywords"`
+	TotalCount    *int64             `json:"totalCount"`
+	HasMore       bool               `json:"hasMore"`
+	Limit         int                `json:"limit"`
+	Offset        int                `json:"offset"`
+	FetchedAt     string             `json:"fetchedAt"`
+	CacheHit      bool               `json:"cacheHit"`
+}
+
+func getRankedKeywordsTool(deps DomainSerpToolDeps, lookup ProjectGetter) ToolDefinition {
+	return ToolDefinition{
+		Name:  "get_ranked_keywords",
+		Title: "Get ranked keywords",
+		Description: "List the Google keywords a domain, subdomain, subfolder, or exact page currently ranks for, with rank, ranking URL, search volume, keyword difficulty, CPC, intent and trafficEstimate (estimated monthly organic traffic), using DataForSEO Labs (94 supported countries) with a 12-hour cache and USD budget guardrails. " +
+			`A target with a non-root path (for example example.com/blog) defaults to scope "subfolder"; pass scope "exact_url" (alias "url") for that single page. ` +
+			`Defaults: resultTypes ["organic", "paid"], sortBy "search_volume", limit 50, offset 0. Filter with minSearchVolume, maxRank and excludeBrandTerms; market takes a 2-letter country code.`,
+		InputSchema: ObjectSchema(map[string]any{
+			"projectId": ProjectIDProperty(),
+			"target": map[string]any{
+				"type": "string", "minLength": 1, "maxLength": maxDomainTargetRunes,
+				"description": "Required. Domain, subdomain, subfolder path, or exact page URL to inspect (1-2048 characters).",
+			},
+			"scope": domainIntelScopeProperty(),
+			"market": map[string]any{
+				"type":        "string",
+				"pattern":     isoCountryCodePattern.String(),
+				"description": "Optional 2-letter ISO country code (e.g. \"US\", \"GB\", \"UK\", \"DE\"). Must not conflict with locationCode when both are set.",
+			},
+			"locationCode": domainLocationCodeProperty(),
+			"languageCode": domainLanguageCodeProperty(),
+			"resultTypes": map[string]any{
+				"type":        "array",
+				"minItems":    1,
+				"maxItems":    maxRankedKeywordResultTypes,
+				"items":       enumSchema(rankedKeywordResultTypes, `SERP result type: "organic", "paid", "featured_snippet", "local_pack", or "ai_overview_reference".`),
+				"description": `Optional SERP item types to include (1-5 items; defaults to ["organic", "paid"]).`,
+			},
+			"includeSubdomains": map[string]any{
+				"type":        "boolean",
+				"description": "Fallback when scope is omitted on a bare host: true includes subdomains (default), false pins the exact host.",
+			},
+			"minSearchVolume": intSchema("Optional minimum monthly search volume.", 0),
+			"maxRank":         intSchema("Optional worst rank to include (1-100).", 1, maxRankedKeywordRank),
+			"excludeBrandTerms": map[string]any{
+				"type":        "array",
+				"minItems":    1,
+				"maxItems":    maxRankedKeywordBrandTerms,
+				"items":       boundedString(1, maxRankedKeywordBrandRunes),
+				"description": "Optional 1 to 10 brand terms (each 1-80 characters); keywords containing any of them are dropped.",
+			},
+			"sortBy": enumSchema(rankedKeywordSortFields, `Sort: "search_volume" (default), "traffic_estimate", "cpc", or "rank" (ascending).`),
+			"limit":  intSchema("Rows to return (1-100, default 50).", 1, maxRankedKeywordLimit),
+			"offset": intSchema("Zero-based pagination offset (0-1000, default 0).", 0, maxRankedKeywordOffset),
+		}, "projectId", "target"),
+		OutputSchema: OpenObjectSchema(map[string]any{
+			"domain":        map[string]any{"type": "string"},
+			"displayTarget": map[string]any{"type": "string"},
+			"scope":         map[string]any{"type": "string"},
+			"keywords":      looseObjectArray(),
+			"totalCount":    nullableInt(),
+			"hasMore":       map[string]any{"type": "boolean"},
+			"limit":         map[string]any{"type": "integer"},
+			"offset":        map[string]any{"type": "integer"},
+			"fetchedAt":     map[string]any{"type": "string"},
+			"cacheHit":      map[string]any{"type": "boolean"},
+		}),
+		Group:             domainSerpGroup,
+		RequiresProjectID: true,
+		IsWrite:           true,
+		WidgetSource:      false,
+		Annotations:       &ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false, OpenWorldHint: true},
+		Handler: func(ctx context.Context, args json.RawMessage) (ToolOutput, error) {
+			var in getRankedKeywordsArgs
+			if err := DecodeArgs(args, &in); err != nil {
+				return ToolOutput{}, err
+			}
+			var issues InputIssues
+			pid := ParseUUIDArg(&issues, "projectId", in.ProjectID)
+			if in.Target == "" {
+				issues.Add("target", reasonRequired)
+			} else {
+				checkRunes(&issues, "target", in.Target, 1, maxDomainTargetRunes)
+			}
+			checkEnum(&issues, "scope", in.Scope, domainIntelScopes)
+			if in.Market != nil && !isoCountryCodePattern.MatchString(*in.Market) {
+				issues.Add("market", "must be a 2-letter ISO country code")
+			}
+			checkMinInt(&issues, "locationCode", in.LocationCode, 1)
+			checkOptionalBoundedRunes(&issues, "languageCode", in.LanguageCode, minLanguageCodeRunes, maxLanguageCodeRunes)
+			resultTypes := rankedKeywordDefaultTypes
+			if in.ResultTypes != nil {
+				list := *in.ResultTypes
+				if checkItemCount(&issues, "resultTypes", len(list), maxRankedKeywordResultTypes) {
+					for i, rt := range list {
+						if !slices.Contains(rankedKeywordResultTypes, rt) {
+							issues.Add("resultTypes."+strconv.Itoa(i), "must be one of "+strings.Join(rankedKeywordResultTypes, ", "))
+						}
+					}
+				}
+				resultTypes = list
+			}
+			checkMinInt(&issues, "minSearchVolume", in.MinSearchVolume, 0)
+			checkIntRange(&issues, "maxRank", in.MaxRank, 1, maxRankedKeywordRank)
+			var brandTerms []string
+			if in.ExcludeBrandTerms != nil {
+				list := *in.ExcludeBrandTerms
+				if checkItemCount(&issues, "excludeBrandTerms", len(list), maxRankedKeywordBrandTerms) {
+					for i, term := range list {
+						checkRunes(&issues, "excludeBrandTerms."+strconv.Itoa(i), term, 1, maxRankedKeywordBrandRunes)
+					}
+				}
+				brandTerms = list
+			}
+			checkEnum(&issues, "sortBy", in.SortBy, rankedKeywordSortFields)
+			checkIntRange(&issues, "limit", in.Limit, 1, maxRankedKeywordLimit)
+			checkIntRange(&issues, "offset", in.Offset, 0, maxRankedKeywordOffset)
+			if err := issues.Err(); err != nil {
+				return ToolOutput{}, err
+			}
+			if err := requireProject(ctx, lookup, pid); err != nil {
+				return ToolOutput{}, err
+			}
+			if deps.DomainIntel == nil {
+				return ToolOutput{}, fmt.Errorf("%w: domain intelligence service is not configured", domain.ErrExternalNotConfigured)
+			}
+
+			locCodePtr := in.LocationCode
+			if in.Market != nil {
+				_, resolvedLoc, _, err := projects.ResolveMarket(in.Market, in.LocationCode, nil, nil)
+				if err != nil {
+					return ToolOutput{}, err
+				}
+				locCodePtr = &resolvedLoc
+			}
+			// A non-nil Offset always selects offset pagination, so the page
+			// echoes limit and offset and never collides with UI page entries.
+			offset := intOr(in.Offset, 0)
+			res, err := deps.DomainIntel.GetRankedKeywords(ctx, domainintel.RankedKeywordsInput{
+				ProjectID:         pid,
+				Domain:            in.Target,
+				Scope:             toDomainIntelScopePtr(in.Scope),
+				IncludeSubdomains: in.IncludeSubdomains,
+				LocationCode:      locCodePtr,
+				LanguageCode:      trimStringPtr(in.LanguageCode),
+				ItemTypes:         resultTypes,
+				SortMode:          rankedKeywordSortModes[strOr(in.SortBy, "search_volume")],
+				Filters: domainintel.RankedKeywordsFilter{
+					MinVol:            in.MinSearchVolume,
+					MaxRank:           in.MaxRank,
+					ExcludeBrandTerms: brandTerms,
+				},
+				Limit:  in.Limit,
+				Offset: &offset,
+			})
+			if err != nil {
+				return ToolOutput{}, err
+			}
+
+			rows := make([]rankedKeywordDTO, 0, len(res.Keywords))
+			for _, r := range res.Keywords {
+				rows = append(rows, rankedKeywordDTO{
+					Keyword:           r.Keyword,
+					ItemType:          r.ItemType,
+					Rank:              r.Rank,
+					URL:               r.URL,
+					RelativeURL:       r.RelativeURL,
+					Title:             r.Title,
+					SearchVolume:      r.SearchVolume,
+					CPC:               r.CPC,
+					Competition:       r.Competition,
+					KeywordDifficulty: r.KeywordDifficulty,
+					Intent:            r.Intent,
+					TrafficEstimate:   r.Traffic,
+				})
+			}
+			dto := getRankedKeywordsToolOutput{
+				Domain:        res.Domain,
+				DisplayTarget: res.DisplayTarget,
+				Scope:         string(res.Scope),
+				Keywords:      rows,
+				TotalCount:    res.TotalCount,
+				HasMore:       res.HasMore,
+				Limit:         res.Limit,
+				Offset:        res.Offset,
+				FetchedAt:     formatTime(res.FetchedAt),
+				CacheHit:      res.CacheHit,
+			}
+			return ToolOutput{
+				Text:              formatRankedKeywordsText(dto),
+				StructuredContent: dto,
+				Meta:              domainMeta(ctx, pid.String()),
+			}, nil
+		},
+	}
+}
+
+func formatRankedKeywordsText(dto getRankedKeywordsToolOutput) string {
+	header := fmt.Sprintf(
+		"Ranked keywords for %s (scope: %s, rows %d-%d of %s, hasMore=%v, cacheHit=%v):",
+		dto.DisplayTarget,
+		dto.Scope,
+		min(dto.Offset+1, dto.Offset+len(dto.Keywords)),
+		dto.Offset+len(dto.Keywords),
+		FormatCell(dto.TotalCount),
+		dto.HasMore,
+		dto.CacheHit,
+	)
+	if len(dto.Keywords) == 0 {
+		return header + "\nNo ranked keywords returned."
+	}
+	if dto.HasMore {
+		header += fmt.Sprintf("\nMore rows exist: call again with offset %d.", dto.Offset+len(dto.Keywords))
+	}
+	cells := make([][]string, len(dto.Keywords))
+	for i, r := range dto.Keywords {
+		cells[i] = []string{
+			FormatCell(r.Rank),
+			TruncateCell(r.Keyword, 70),
+			FormatCell(r.ItemType),
+			FormatCell(r.SearchVolume),
+			FormatCell(r.KeywordDifficulty),
+			FormatCell(r.CPC),
+			FormatCell(r.TrafficEstimate),
+			TruncateCell(r.RelativeURL, 70),
+		}
+	}
+	return header + "\n" + FormatTable(rankedKeywordHeaders, cells)
 }

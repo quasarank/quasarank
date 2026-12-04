@@ -26,7 +26,7 @@ import {
   type TopPagesFilterDraft,
 } from './backlinksValidation';
 
-export interface TopPagesTabProps {
+interface TopPagesTabProps {
   projectId: string;
   target: string;
   scope: BacklinksScope;

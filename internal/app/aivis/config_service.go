@@ -680,7 +680,7 @@ func (s *ConfigService) SaveTracker(ctx context.Context, projectID uuid.UUID, in
 	}, nil
 }
 
-// GeneratePrompts calls RelevanceLLMClient to suggest up to 5 deduplicated neutral B2B buyer prompts
+// GeneratePrompts calls RelevanceLLMClient to suggest up to 5 deduplicated neutral buyer prompts
 // for a topic using truncated project context (<= 3500 runes per section). Saves nothing.
 func (s *ConfigService) GeneratePrompts(ctx context.Context, projectID uuid.UUID, in GeneratePromptsInput) (GeneratePromptsResult, error) {
 	if err := s.requireCoreDeps(); err != nil {
@@ -2268,7 +2268,7 @@ func buildGeneratePromptsMessages(
 	existingPrompts []Prompt,
 	excludePrompts []string,
 ) (systemPrompt, userPrompt string) {
-	systemPrompt = "You are a B2B SaaS GEO visibility strategist. Generate up to 5 neutral, non-branded buyer search prompts that B2B decision-makers ask AI assistants when researching software solutions in this category. Never generate consumer retail prompts. Return strict JSON: {\"name\": \"<concise topic name>\", \"prompts\": [\"...\"]}."
+	systemPrompt = "You are a GEO visibility strategist. Generate up to 5 neutral, non-branded buyer search prompts that decision-makers ask AI assistants when researching products, services, or suppliers in this category. Never generate consumer retail prompts. Return strict JSON: {\"name\": \"<concise topic name>\", \"prompts\": [\"...\"]}."
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Target brand: %s (domain: %s)\n", targetBrand.Name, targetBrand.Domain)

@@ -34,7 +34,7 @@ import {
   type BacklinksFilterDraft,
 } from './backlinksValidation';
 
-export interface BacklinksTabProps {
+interface BacklinksTabProps {
   projectId: string;
   target: string;
   scope: BacklinksScope;

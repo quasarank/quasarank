@@ -39,13 +39,3 @@ func LookupDotEnv(m map[string]string, key string) (value string, set bool) {
 	v, ok := m[key]
 	return v, ok
 }
-
-// LookupEnvInMap returns the value of key from m ("" when m is empty or key is absent).
-// It panics unless key starts with PublicEnvPrefix.
-func LookupEnvInMap(m map[string]string, key string) string {
-	requireQuasarankPrefix("LookupEnvInMap", key)
-	if len(m) == 0 {
-		return ""
-	}
-	return m[key]
-}

@@ -7,15 +7,21 @@ import { AuditDetailPage } from './features/audit/AuditDetailPage';
 import { AuditListPage, AuditRouteRedirect } from './features/audit/AuditListPage';
 import { BacklinksPage } from './features/backlinks/BacklinksPage';
 import { DomainPage } from './features/domain/DomainPage';
+import { IntegrationsPage } from './features/first-party/IntegrationsPage';
+import { SearchPerformancePage } from './features/first-party/SearchPerformancePage';
 import { KeywordsPage } from './features/keywords/KeywordsPage';
+import { RankTrackingPage } from './features/rank-tracking/RankTrackingPage';
 import { JobsSchedulesPage } from './pages/JobsSchedulesPage';
 import { OnboardingWizardPage } from './pages/OnboardingWizardPage';
 import { ProjectContextPage } from './pages/ProjectContextPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { StatusShell } from './pages/StatusShell';
 import { WorkspaceRedirect } from './pages/WorkspaceRedirect';
+import { DashboardPage } from './pages/DashboardPage';
+import { EmbedsPage } from './pages/EmbedsPage';
+import { ReportsPage } from './pages/ReportsPage';
 
-export interface AppProps {
+interface AppProps {
   initialEntries?: string[];
 }
 
@@ -40,6 +46,13 @@ const routes = [
         path: 'projects/:projectId/ai-visibility/prompts/:promptId',
         element: <AiVisibilityPage />,
       },
+      { path: 'projects/:projectId/search-performance', element: <SearchPerformancePage /> },
+      { path: 'projects/:projectId/integrations', element: <IntegrationsPage /> },
+      { path: 'projects/:projectId/rank-tracking', element: <RankTrackingPage /> },
+      { path: 'projects/:projectId/dashboard', element: <DashboardPage /> },
+      { path: 'projects/:projectId/reports', element: <ReportsPage /> },
+      { path: 'projects/:projectId/reports/:reportId', element: <ReportsPage /> },
+      { path: 'projects/:projectId/embeds', element: <EmbedsPage /> },
       { path: 'jobs', element: <JobsSchedulesPage /> },
       { path: 'status', element: <StatusShell /> },
       { path: '*', element: <WorkspaceRedirect /> },

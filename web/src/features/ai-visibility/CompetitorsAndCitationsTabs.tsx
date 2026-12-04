@@ -21,7 +21,7 @@ function formatPosition(value: number | null): string {
   return `#${value.toFixed(1)}`;
 }
 
-export interface CompetitorsTabProps {
+interface CompetitorsTabProps {
   summaries: AIVisBrandSummary[];
   competitorGap: boolean;
   onCompetitorGapChange: (next: boolean) => void;
@@ -119,7 +119,7 @@ const OWNERSHIP_OPTIONS: readonly { value: AIVisSourceOwnership; label: string }
   { value: 'other', label: 'Other' },
 ];
 
-export interface CitationsTabProps {
+interface CitationsTabProps {
   sources: AIVisSourcesResponse | undefined;
   groupBy: AIVisSourceGroupBy;
   onGroupByChange: (next: AIVisSourceGroupBy) => void;

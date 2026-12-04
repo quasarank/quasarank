@@ -31,7 +31,7 @@ const ALL_ENGINES: readonly AIVisEngine[] = [
   'perplexity',
 ];
 
-export interface TrackingSettingsModalProps {
+interface TrackingSettingsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;

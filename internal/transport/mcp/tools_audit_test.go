@@ -153,7 +153,7 @@ var auditToolNames = []string{"delete_site_audit", "get_audit_issues", "get_audi
 	"get_audit_status", "list_site_audits", "run_site_audit"}
 
 func TestAuditTools_DefinitionsListWithNilServices(t *testing.T) {
-	defs := AuditTools(AuditToolDeps{})
+	defs := AuditTools(AuditToolDeps{}, nil)
 	if len(defs) != 7 {
 		t.Fatalf("AuditTools returned %d defs, want 7", len(defs))
 	}

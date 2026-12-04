@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -39,4 +40,32 @@ func MapError(err error, notFoundMsg string) error {
 		}
 	}
 	return err
+}
+
+// mapRepoSQError is the error mapper the rank, reports and embeds
+// repositories share. It applies MapError and wraps anything MapError leaves
+// unclassified as domain.ErrDatabase, keeping the original error in the chain.
+// Domain sentinels and context cancellation pass through unchanged.
+func mapRepoSQError(err error, notFoundMsg string) error {
+	if err == nil {
+		return nil
+	}
+	mapped := MapError(err, notFoundMsg)
+	if errors.Is(mapped, domain.ErrConflict) || errors.Is(mapped, domain.ErrNotFound) ||
+		errors.Is(mapped, domain.ErrValidation) || errors.Is(mapped, domain.ErrDatabase) ||
+		errors.Is(mapped, context.Canceled) || errors.Is(mapped, context.DeadlineExceeded) {
+		return mapped
+	}
+	return fmt.Errorf("%w: %w", domain.ErrDatabase, err)
+}
+
+// isUndefinedTable reports whether err is a raw SQLite "no such table" error
+// (primary code SQLITE_ERROR). Call it on the driver error before MapError,
+// which wraps with %v and drops the chain (D4).
+func isUndefinedTable(err error) bool {
+	var sqliteErr *moderncsqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	return sqliteErr.Code()&0xff == sqlite3.SQLITE_ERROR && strings.Contains(sqliteErr.Error(), "no such table")
 }

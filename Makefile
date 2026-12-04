@@ -44,8 +44,11 @@ license-check:
 	go mod download
 	python3 ./scripts/license-check.py
 
+# The post-build audit fails the build if the single-file widget bundle loads
+# anything from another origin (spec 5.1 and 8.2). It also passes on the
+# committed placeholder.
 web-build:
-	npm --prefix ./web run build
+	npm --prefix ./web run build && python3 ./scripts/widget-bundle-audit.py ./internal/ui/widget/index.html
 
 build: web-build
 	mkdir -p ./bin

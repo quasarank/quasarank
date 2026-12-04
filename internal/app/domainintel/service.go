@@ -48,6 +48,10 @@ const (
 	maxPageNumber          = 10000
 	suggestedKeywordsLimit = 100
 
+	// Offset pagination bounds for RankedKeywordsInput.Limit and Offset.
+	maxRankedKeywordsLimit  = 100
+	maxRankedKeywordsOffset = 1000
+
 	minCompetitorKeywords   = 1
 	maxCompetitorKeywords   = 100
 	maxCompetitorKwRunes    = 120
@@ -193,6 +197,11 @@ type RankedKeywordsInput struct {
 	Search       string               `json:"search,omitempty"`
 	EstimateOnly bool                 `json:"estimate_only,omitempty"`
 	MaxCostUSD   *float64             `json:"max_cost_usd,omitempty"`
+	// Limit (1..100) and Offset (0..1000) select arbitrary offset pagination.
+	// When either is set they bypass Page/PageSize and enter the cache key.
+	Limit             *int  `json:"limit,omitempty"`
+	Offset            *int  `json:"offset,omitempty"`
+	IncludeSubdomains *bool `json:"include_subdomains,omitempty"`
 }
 
 // RankedKeywordsPage is one paginated response from DataForSEO Labs ranked_keywords/live.
@@ -207,6 +216,10 @@ type RankedKeywordsPage struct {
 	Keywords      []RankedKeywordRow `json:"keywords"`
 	FetchedAt     time.Time          `json:"fetched_at"`
 	CacheHit      bool               `json:"cache_hit"`
+	// Limit and Offset echo the effective offset pagination; they are set
+	// only when the request used RankedKeywordsInput.Limit or Offset.
+	Limit  int `json:"limit,omitempty"`
+	Offset int `json:"offset,omitempty"`
 }
 
 // SuggestedKeywordRow represents one top-100 organic keyword suggestion for a domain target.
@@ -498,7 +511,7 @@ func (s *Service) GetRankedKeywords(ctx context.Context, in RankedKeywordsInput)
 	if err != nil {
 		return RankedKeywordsPage{}, err
 	}
-	target, err := ParseResearchTarget(in.Domain, in.Scope, nil)
+	target, err := ParseResearchTarget(in.Domain, in.Scope, in.IncludeSubdomains)
 	if err != nil {
 		return RankedKeywordsPage{}, err
 	}
@@ -510,7 +523,13 @@ func (s *Service) GetRankedKeywords(ctx context.Context, in RankedKeywordsInput)
 	if err != nil {
 		return RankedKeywordsPage{}, err
 	}
-	page, pageSize, offset, err := resolvePagination(in.Page, in.PageSize)
+	offsetMode := in.Limit != nil || in.Offset != nil
+	var page, pageSize, offset int
+	if offsetMode {
+		pageSize, offset, err = resolveLimitOffset(in.Limit, in.Offset)
+	} else {
+		page, pageSize, offset, err = resolvePagination(in.Page, in.PageSize)
+	}
 	if err != nil {
 		return RankedKeywordsPage{}, err
 	}
@@ -534,7 +553,7 @@ func (s *Service) GetRankedKeywords(ctx context.Context, in RankedKeywordsInput)
 	callCtx, isEstimateOnly := s.buildCallContext(ctx, proj.ID, in.EstimateOnly, in.MaxCostUSD)
 	cleanSearch := strings.TrimSpace(domain.SanitizeNUL(in.Search))
 
-	key, err := marshalCacheKey(map[string]any{
+	keyFields := map[string]any{
 		"project_id":    proj.ID.String(),
 		"hostname":      target.Hostname,
 		"scope":         string(target.Scope),
@@ -548,7 +567,16 @@ func (s *Service) GetRankedKeywords(ctx context.Context, in RankedKeywordsInput)
 		"order":         sortOrder,
 		"filters":       filterAST,
 		"search":        cleanSearch,
-	})
+	}
+	if offsetMode {
+		// Offset pagination swaps page/page_size for limit/offset so it can
+		// never read or overwrite a UI Page/PageSize entry.
+		delete(keyFields, "page")
+		delete(keyFields, "page_size")
+		keyFields["limit"] = pageSize
+		keyFields["offset"] = offset
+	}
+	key, err := marshalCacheKey(keyFields)
 	if err != nil {
 		return RankedKeywordsPage{}, err
 	}
@@ -625,6 +653,10 @@ func (s *Service) GetRankedKeywords(ctx context.Context, in RankedKeywordsInput)
 		Keywords:      rows,
 		FetchedAt:     s.nowUTC(),
 		CacheHit:      false,
+	}
+	if offsetMode {
+		res.PageSize = 0
+		res.Limit, res.Offset = pageSize, offset
 	}
 	s.writeCache(CacheNamespaceKeywords, key, res)
 	return res, nil
@@ -1421,6 +1453,25 @@ func resolvePagination(page, pageSize int) (int, int, int, error) {
 		return 0, 0, 0, fmt.Errorf("%w: page_size must be one of 50, 100, 200 (got %d)", domain.ErrValidation, pageSize)
 	}
 	return page, pageSize, (page - 1) * pageSize, nil
+}
+
+// resolveLimitOffset validates RankedKeywordsInput offset pagination: limit
+// 1..100 (default defaultPageSize) and offset 0..1000 (default 0).
+func resolveLimitOffset(limit, offset *int) (int, int, error) {
+	lim, off := defaultPageSize, 0
+	if limit != nil {
+		lim = *limit
+	}
+	if offset != nil {
+		off = *offset
+	}
+	if lim < 1 || lim > maxRankedKeywordsLimit {
+		return 0, 0, fmt.Errorf("%w: limit must be between 1 and %d (got %d)", domain.ErrValidation, maxRankedKeywordsLimit, lim)
+	}
+	if off < 0 || off > maxRankedKeywordsOffset {
+		return 0, 0, fmt.Errorf("%w: offset must be between 0 and %d (got %d)", domain.ErrValidation, maxRankedKeywordsOffset, off)
+	}
+	return lim, off, nil
 }
 
 func resolveSortOrder(raw, defaultOrder string) (string, error) {
