@@ -1,0 +1,174 @@
+{
+  "vendor": "ga4",
+  "name": "run-report-restricted-200",
+  "provenance": "Google Analytics Data API v1beta runReport reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v1beta/properties/123456:runReport",
+    "headers": {
+      "Authorization": "Bearer *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": [
+      "dateRanges.0.startDate",
+      "dateRanges.0.endDate",
+      "metrics",
+      "keepEmptyRows",
+      "returnPropertyQuota"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "dimensionHeaders": [
+        {
+          "name": "hostName"
+        },
+        {
+          "name": "landingPage"
+        }
+      ],
+      "metricHeaders": [
+        {
+          "name": "sessions",
+          "type": "TYPE_INTEGER"
+        },
+        {
+          "name": "activeUsers",
+          "type": "TYPE_INTEGER"
+        },
+        {
+          "name": "engagedSessions",
+          "type": "TYPE_INTEGER"
+        },
+        {
+          "name": "engagementRate",
+          "type": "TYPE_FLOAT"
+        },
+        {
+          "name": "keyEvents",
+          "type": "TYPE_FLOAT"
+        },
+        {
+          "name": "sessionKeyEventRate",
+          "type": "TYPE_FLOAT"
+        }
+      ],
+      "rows": [
+        {
+          "dimensionValues": [
+            {
+              "value": "www.example.com"
+            },
+            {
+              "value": "/pricing"
+            }
+          ],
+          "metricValues": [
+            {
+              "value": "412"
+            },
+            {
+              "value": "377"
+            },
+            {
+              "value": "301"
+            },
+            {
+              "value": "0.7305825242718447"
+            },
+            {
+              "value": "0"
+            },
+            {
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "dimensionValues": [
+            {
+              "value": "www.example.com"
+            },
+            {
+              "value": "/integrations"
+            }
+          ],
+          "metricValues": [
+            {
+              "value": "88"
+            },
+            {
+              "value": "80"
+            },
+            {
+              "value": "52"
+            },
+            {
+              "value": "0.5909090909090909"
+            },
+            {
+              "value": "0"
+            },
+            {
+              "value": "0"
+            }
+          ]
+        }
+      ],
+      "rowCount": 2,
+      "metadata": {
+        "currencyCode": "USD",
+        "timeZone": "America/New_York",
+        "subjectToThresholding": true,
+        "schemaRestrictionResponse": {
+          "activeMetricRestrictions": [
+            {
+              "metricName": "keyEvents",
+              "restrictedMetricTypes": [
+                "REVENUE_DATA"
+              ]
+            },
+            {
+              "metricName": "sessionKeyEventRate",
+              "restrictedMetricTypes": [
+                "REVENUE_DATA"
+              ]
+            }
+          ]
+        }
+      },
+      "propertyQuota": {
+        "tokensPerDay": {
+          "consumed": 12,
+          "remaining": 199988
+        },
+        "tokensPerHour": {
+          "consumed": 12,
+          "remaining": 39988
+        },
+        "concurrentRequests": {
+          "consumed": 0,
+          "remaining": 10
+        },
+        "serverErrorsPerProjectPerHour": {
+          "consumed": 0,
+          "remaining": 10
+        },
+        "potentiallyThresholdedRequestsPerHour": {
+          "consumed": 0,
+          "remaining": 120
+        },
+        "tokensPerProjectPerHour": {
+          "consumed": 12,
+          "remaining": 13988
+        }
+      },
+      "kind": "analyticsData#runReport"
+    }
+  }
+}

@@ -346,7 +346,7 @@ func escapeLike(s string) string {
 }
 
 // appendIncludeExpr parses comma-separated OR groups where each group may contain
-// plus-separated AND terms (e.g. "crm, b2b+saas" -> OR(ilike "%crm%", AND(ilike "%b2b%", ilike "%saas%"))).
+// plus-separated AND terms (e.g. "crm, sales+automation" -> OR(ilike "%crm%", AND(ilike "%sales%", ilike "%automation%"))).
 func appendIncludeExpr(clauses []any, field, raw string) []any {
 	sanitized := domain.SanitizeNUL(raw)
 	if strings.TrimSpace(sanitized) == "" {

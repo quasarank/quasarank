@@ -1,6 +1,6 @@
 import type { BacklinksNewLostPoint, BacklinksTrendPoint } from '../../lib/api';
 
-export interface BacklinksTrendChartsProps {
+interface BacklinksTrendChartsProps {
   trends: readonly BacklinksTrendPoint[];
   newLostTrends: readonly BacklinksNewLostPoint[];
 }

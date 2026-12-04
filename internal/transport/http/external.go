@@ -66,6 +66,7 @@ func collectExternalSecrets(cfg config.Config) []string {
 	add(login)
 	add(password)
 	add(cfg.External.OpenRouter.APIKey)
+	add(cfg.External.GoogleOAuth.ClientSecret)
 
 	slices.SortFunc(secrets, func(a, b string) int {
 		if len(a) != len(b) {
@@ -94,7 +95,7 @@ func (s *Server) extendExternalWriteDeadline(w http.ResponseWriter, r *http.Requ
 	if err := rc.SetWriteDeadline(time.Now().Add(externalUpstreamWriteDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		if s.logger != nil {
 			s.logger.DebugContext(r.Context(), "extend external write deadline failed",
-				slog.String("path", r.URL.Path),
+				slog.String("path", redactedRequestPath(r)),
 				slog.String("err", s.sanitizeExternalText(err.Error())),
 			)
 		}
@@ -110,7 +111,7 @@ func (s *Server) writeExternalDomainError(w http.ResponseWriter, r *http.Request
 		if s.logger != nil {
 			s.logger.ErrorContext(r.Context(), "external http handler error",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", redactedRequestPath(r)),
 				slog.String("code", code),
 				slog.String("err", s.sanitizeExternalText(err.Error())),
 			)

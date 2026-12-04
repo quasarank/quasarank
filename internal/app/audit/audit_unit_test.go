@@ -383,17 +383,6 @@ func TestParseLinkHeaderCanonical(t *testing.T) {
 }
 
 func TestExcludePaths(t *testing.T) {
-	split := SplitExcludePathsInput("  /admin/\n\n/*?sort=\r\n  /*.pdf$  \n")
-	wantSplit := []string{"/admin/", "/*?sort=", "/*.pdf$"}
-	if len(split) != len(wantSplit) {
-		t.Fatalf("SplitExcludePathsInput len = %d, want %d (%v)", len(split), len(wantSplit), split)
-	}
-	for i := range wantSplit {
-		if split[i] != wantSplit[i] {
-			t.Fatalf("SplitExcludePathsInput[%d] = %q, want %q", i, split[i], wantSplit[i])
-		}
-	}
-
 	validated, err := ValidateExcludePaths([]string{" /blog/ ", "/*?page=*", "/exact$"})
 	if err != nil {
 		t.Fatalf("ValidateExcludePaths valid patterns returned err: %v", err)
@@ -702,27 +691,35 @@ func TestCrawlThrottleStateMachine(t *testing.T) {
 		clk := fakeclock.New(time.UnixMilli(0).UTC())
 		th := NewCrawlThrottle(clk.Now().Add(90*time.Second), nil, nil, WithThrottleClock(clk.Now, clk.Sleep))
 
-		for _, u := range []string{urlA, urlB} {
-			if err := th.Refuse(u, "1"); err != nil {
-				t.Fatalf("Refuse err: %v", err)
+		// refuse drives Backoff until rawURL exhausts Max429Retries and is given up.
+		refuse := func(rawURL string) {
+			t.Helper()
+			for attempt := 1; attempt <= Max429Retries+1; attempt++ {
+				retry, err := th.Backoff(rawURL, "1")
+				if err != nil {
+					t.Fatalf("Backoff(%s) attempt %d err: %v", rawURL, attempt, err)
+				}
+				if wantRetry := attempt <= Max429Retries; retry != wantRetry {
+					t.Fatalf("Backoff(%s) attempt %d retry = %v, want %v", rawURL, attempt, retry, wantRetry)
+				}
 			}
+		}
+
+		for _, u := range []string{urlA, urlB} {
+			refuse(u)
 			clk.Advance(time.Second)
 		}
 		if err := th.Recovered(urlC); err != nil {
 			t.Fatalf("Recovered err: %v", err)
 		}
 		for _, u := range []string{urlC, urlD} {
-			if err := th.Refuse(u, "1"); err != nil {
-				t.Fatalf("Refuse err: %v", err)
-			}
+			refuse(u)
 			clk.Advance(time.Second)
 		}
 		if th.Stopped() {
 			t.Fatalf("expected Stopped() == false after 2 refused URLs post-recovery")
 		}
-		if err := th.Refuse(urlA, "1"); err != nil {
-			t.Fatalf("3rd Refuse err: %v", err)
-		}
+		refuse(urlA)
 		if !th.Stopped() {
 			t.Fatalf("expected Stopped() == true at givenUpRun >= 3")
 		}

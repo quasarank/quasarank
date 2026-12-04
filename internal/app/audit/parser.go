@@ -821,29 +821,6 @@ func (r CrawledPageResult) ToAuditPage(auditID uuid.UUID) domain.AuditPage {
 	}
 }
 
-// InternalOutlinkTargets returns up to maxLinks deduplicated internal target URLs.
-func (r CrawledPageResult) InternalOutlinkTargets(maxLinks int) []string {
-	if maxLinks <= 0 {
-		maxLinks = 500
-	}
-	targets := make([]string, 0, min(len(r.Links), maxLinks))
-	seen := make(map[string]struct{}, len(r.Links))
-	for _, l := range r.Links {
-		if !l.IsInternal || l.TargetURL == "" {
-			continue
-		}
-		if _, exists := seen[l.TargetURL]; exists {
-			continue
-		}
-		seen[l.TargetURL] = struct{}{}
-		targets = append(targets, l.TargetURL)
-		if len(targets) >= maxLinks {
-			break
-		}
-	}
-	return targets
-}
-
 type scriptRunKind uint8
 
 const (

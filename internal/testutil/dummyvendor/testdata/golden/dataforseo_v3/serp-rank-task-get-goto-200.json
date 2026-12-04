@@ -1,0 +1,76 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "serp-rank-task-get-goto-200",
+  "provenance": "DataForSEO v3 reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v3/serp/google/organic/task_get/advanced/01010101-0000-0000-0000-000000000301",
+    "headers": {
+      "Authorization": "Basic *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000301",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0,
+          "path": ["v3", "serp", "google", "organic", "task_get", "advanced", "01010101-0000-0000-0000-000000000301"],
+          "result_count": 1,
+          "data": {
+            "keyword": "b2b onboarding guide",
+            "location_code": 2840,
+            "language_code": "en",
+            "device": "desktop",
+            "os": "windows",
+            "depth": 20,
+            "tag": "00000000-0000-0000-0000-000000000000:desktop"
+          },
+          "result": [
+            {
+              "keyword": "b2b onboarding guide",
+              "type": "organic",
+              "location_code": 2840,
+              "language_code": "en",
+              "items_count": 2,
+              "items": [
+                {
+                  "type": "organic",
+                  "rank_group": 1,
+                  "rank_absolute": 3,
+                  "domain": "alpha.example.org",
+                  "title": "Alpha Onboarding Playbook",
+                  "url": "https://alpha.example.org/onboarding",
+                  "breadcrumb": "https://alpha.example.org › onboarding",
+                  "description": "Customer onboarding checklists for SaaS teams."
+                },
+                {
+                  "type": "organic",
+                  "rank_group": 2,
+                  "rank_absolute": 5,
+                  "domain": "google.com",
+                  "title": "B2B Onboarding Guide",
+                  "url": "https://www.google.com/goto?url=abc",
+                  "breadcrumb": "https://www.example.com › blog › guide",
+                  "description": "A step-by-step onboarding guide for B2B SaaS."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

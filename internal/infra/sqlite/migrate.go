@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 
 	"github.com/pressly/goose/v3"
 	"github.com/quasarank/quasarank/migrations"
 )
 
-func openGooseProvider(ctx context.Context, path string) (*goose.Provider, func(), error) {
+// openGooseProviderFS builds an isolated goose Provider over fsys; production
+// callers pass the embedded migrations.SQLiteFS.
+func openGooseProviderFS(ctx context.Context, path string, fsys fs.FS) (*goose.Provider, func(), error) {
 	absPath, err := prepareSQLitePath(path)
 	if err != nil {
 		return nil, nil, err
@@ -26,7 +29,7 @@ func openGooseProvider(ctx context.Context, path string) (*goose.Provider, func(
 	provider, err := goose.NewProvider(
 		goose.DialectSQLite3,
 		writeDB,
-		migrations.SQLiteFS,
+		fsys,
 		goose.WithTableName("goose_db_version"),
 		goose.WithDisableGlobalRegistry(true),
 	)
@@ -42,7 +45,7 @@ func openGooseProvider(ctx context.Context, path string) (*goose.Provider, func(
 // Provider (no global goose state) and version table goose_db_version on a
 // dedicated single connection.
 func MigrateUp(ctx context.Context, path string) error {
-	provider, cleanup, err := openGooseProvider(ctx, path)
+	provider, cleanup, err := openGooseProviderFS(ctx, path, migrations.SQLiteFS)
 	if err != nil {
 		return err
 	}
@@ -62,7 +65,7 @@ func MigrateDownTo(ctx context.Context, path string, targetVersion int64) error 
 		return errors.New("sqlite: target migration version must be >= 0")
 	}
 
-	provider, cleanup, err := openGooseProvider(ctx, path)
+	provider, cleanup, err := openGooseProviderFS(ctx, path, migrations.SQLiteFS)
 	if err != nil {
 		return err
 	}

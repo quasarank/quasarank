@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -708,550 +712,6 @@ func TestLLMClient_Complete_ProviderCost_FallbackTokens_AndMinimaxRouting(t *tes
 	})
 }
 
-func TestLLMClient_Stream_LargeToolDelta_DoneSettlement_AndMidStreamCancel(t *testing.T) {
-	clk := fakeclock.New(time.Date(2026, 11, 29, 14, 30, 0, 0, time.UTC))
-
-	t.Run("large >70KiB tool-call delta SSE line with final usage chunk and idempotent Close", func(t *testing.T) {
-		store := newSQLiteTestSpendLedger(t)
-
-		largeArgPayload := strings.Repeat("a", 74*1024) // > 70 KiB (exceeds Go's default 64 KiB bufio.Scanner max token)
-		var (
-			captureMu      sync.Mutex
-			capturedAccept string
-			capturedBody   []byte
-		)
-
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			accept := r.Header.Get("Accept")
-			body, _ := io.ReadAll(r.Body)
-			captureMu.Lock()
-			capturedAccept = accept
-			capturedBody = body
-			captureMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			flusher, _ := w.(http.Flusher)
-
-			// Keep-alive SSE comment line.
-			_, _ = fmt.Fprint(w, ": OPENROUTER PROCESSING\n\n")
-			if flusher != nil {
-				flusher.Flush()
-			}
-
-			// Chunk 1: content + reasoning delta.
-			chunk1 := map[string]any{
-				"id":    "gen-stream-1",
-				"model": "openai/gpt-5.6-luna",
-				"choices": []map[string]any{{
-					"index": 0,
-					"delta": map[string]any{
-						"role":      "assistant",
-						"content":   "Starting audit...",
-						"reasoning": "Checking schema",
-					},
-				}},
-			}
-			b1, _ := json.Marshal(chunk1)
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", b1)
-			if flusher != nil {
-				flusher.Flush()
-			}
-
-			// Chunk 2: > 70 KiB tool-call JSON arguments delta on a single SSE line.
-			chunk2 := map[string]any{
-				"id":    "gen-stream-1",
-				"model": "openai/gpt-5.6-luna",
-				"choices": []map[string]any{{
-					"index": 0,
-					"delta": map[string]any{
-						"tool_calls": []map[string]any{{
-							"index": 0,
-							"id":    "call_large_1",
-							"type":  "function",
-							"function": map[string]any{
-								"name":      "record_findings",
-								"arguments": fmt.Sprintf(`{"payload":"%s"}`, largeArgPayload),
-							},
-						}},
-					},
-					"finish_reason": "tool_calls",
-				}},
-			}
-			b2, _ := json.Marshal(chunk2)
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", b2)
-			if flusher != nil {
-				flusher.Flush()
-			}
-
-			// Chunk 3: final usage chunk with exact provider cost.
-			chunk3 := map[string]any{
-				"id":      "gen-stream-1",
-				"model":   "openai/gpt-5.6-luna",
-				"choices": []map[string]any{},
-				"usage": map[string]any{
-					"prompt_tokens":     300,
-					"completion_tokens": 1500,
-					"total_tokens":      1800,
-					"cost":              0.023456,
-				},
-			}
-			b3, _ := json.Marshal(chunk3)
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", b3)
-			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}))
-		defer srv.Close()
-
-		client, _ := newTestLLMClient(t, store, external.RuntimeSettings{
-			OpenRouterAPIKey:   testOpenRouterCanaryKey,
-			OpenRouterBaseURL:  openRouterHostURL(t, srv.URL, "openrouter.ai"),
-			OpenRouterModel:    "openai/gpt-5.6-luna",
-			SingleCallUSDLimit: 2.0,
-			DailyUSDLimit:      10.0,
-		}, clk)
-
-		stream, err := client.Stream(context.Background(), external.LLMRequest{
-			Messages: []external.LLMMessage{{Role: "user", Content: "Emit large tool payload."}},
-			Tools: []external.LLMToolDefinition{{
-				Type: "function",
-				Function: external.LLMFunctionSpec{
-					Name:        "record_findings",
-					Description: "Records structured audit findings.",
-					Parameters:  json.RawMessage(`{"type":"object"}`),
-				},
-			}},
-		})
-		if err != nil {
-			t.Fatalf("Stream failed: %v", err)
-		}
-
-		var gotContent strings.Builder
-		var gotReasoning strings.Builder
-		var gotToolArgs strings.Builder
-		var gotFinish string
-		var gotUsageChunk *external.LLMUsage
-
-		for {
-			chunk, ok := stream.Next()
-			if !ok {
-				break
-			}
-			gotContent.WriteString(chunk.ContentDelta)
-			gotReasoning.WriteString(chunk.ReasoningDelta)
-			for _, tc := range chunk.ToolCallDeltas {
-				gotToolArgs.WriteString(tc.Function.Arguments)
-			}
-			if chunk.FinishReason != "" {
-				gotFinish = chunk.FinishReason
-			}
-			if chunk.Usage != nil {
-				u := *chunk.Usage
-				gotUsageChunk = &u
-			}
-		}
-
-		if err := stream.Err(); err != nil {
-			t.Fatalf("stream.Err() = %v, want nil", err)
-		}
-		if gotContent.String() != "Starting audit..." {
-			t.Fatalf("Content = %q", gotContent.String())
-		}
-		if gotReasoning.String() != "Checking schema" {
-			t.Fatalf("Reasoning = %q", gotReasoning.String())
-		}
-		if len(gotToolArgs.String()) <= 70*1024 {
-			t.Fatalf("expected > 70 KiB tool call arguments, got %d bytes", len(gotToolArgs.String()))
-		}
-		if gotFinish != "tool_calls" {
-			t.Fatalf("FinishReason = %q, want tool_calls", gotFinish)
-		}
-		if gotUsageChunk == nil {
-			t.Fatalf("expected final chunk Usage to be populated")
-		}
-		assertFloatEqual(t, "stream.Usage().SettledCostUSD", stream.Usage().SettledCostUSD, 0.023456)
-
-		// Verify Close() is idempotent across repeated calls.
-		for i := 0; i < 3; i++ {
-			if err := stream.Close(); err != nil {
-				t.Fatalf("Close() #%d failed: %v", i+1, err)
-			}
-		}
-
-		captureMu.Lock()
-		gotAccept := capturedAccept
-		gotBody := append([]byte(nil), capturedBody...)
-		captureMu.Unlock()
-
-		if gotAccept != "text/event-stream" {
-			t.Fatalf("Accept = %q, want text/event-stream", gotAccept)
-		}
-		var reqBody map[string]any
-		if err := json.Unmarshal(gotBody, &reqBody); err != nil {
-			t.Fatalf("unmarshal captured stream request: %v", err)
-		}
-		if reqBody["stream"] != true {
-			t.Fatalf("stream = %v, want true", reqBody["stream"])
-		}
-		streamOpts, _ := reqBody["stream_options"].(map[string]any)
-		if streamOpts["include_usage"] != true {
-			t.Fatalf("stream_options.include_usage = %#v, want true", streamOpts)
-		}
-
-		row := latestLedgerEntry(t, store)
-		if row.ActualUSD == nil {
-			t.Fatalf("expected settled actual_usd")
-		}
-		assertFloatEqual(t, "ledger actual_usd", *row.ActualUSD, 0.023456)
-	})
-
-	t.Run("inter-chunk idle timeout aborts stalled stream cleanly and settles conservatively", func(t *testing.T) {
-		store := newSQLiteTestSpendLedger(t)
-		serverDone := make(chan struct{})
-		release := make(chan struct{})
-
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			defer close(serverDone)
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			flusher, _ := w.(http.Flusher)
-
-			_, _ = fmt.Fprint(w, `data: {"id":"gen-idle","model":"openai/gpt-5.6-luna","choices":[{"index":0,"delta":{"content":"partial output chunk"}}]}`+"\n\n")
-			if flusher != nil {
-				flusher.Flush()
-			}
-			// Stall until client disconnects due to idle timeout or test teardown.
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}))
-		defer func() {
-			close(release)
-			srv.Close()
-		}()
-
-		client, _ := newTestLLMClient(t, store, external.RuntimeSettings{
-			OpenRouterAPIKey:   testOpenRouterCanaryKey,
-			OpenRouterBaseURL:  srv.URL + "/api/v1",
-			OpenRouterModel:    "openai/gpt-5.6-luna",
-			SingleCallUSDLimit: 2.0,
-			DailyUSDLimit:      10.0,
-		}, clk, external.WithLLMConcurrency(1), external.WithLLMStreamTimeouts(2*time.Second, 60*time.Millisecond, 5*time.Second))
-
-		stream, err := client.Stream(context.Background(), external.LLMRequest{
-			Messages:  []external.LLMMessage{{Role: "user", Content: "Stream and stall."}},
-			MaxTokens: 1024,
-		})
-		if err != nil {
-			t.Fatalf("Stream failed: %v", err)
-		}
-
-		chunk, ok := stream.Next()
-		if !ok || chunk.ContentDelta != "partial output chunk" {
-			t.Fatalf("first chunk = (%+v, %v), want partial output chunk", chunk, ok)
-		}
-
-		// Second Next() should trip the 60ms inter-chunk idle timer cleanly.
-		if _, ok := stream.Next(); ok {
-			t.Fatalf("expected stream to abort on idle timeout")
-		}
-		if err := stream.Err(); !errors.Is(err, domain.ErrExternalUnavailable) {
-			t.Fatalf("stream.Err() = %v, want domain.ErrExternalUnavailable", err)
-		}
-		if err := stream.Close(); err != nil {
-			t.Fatalf("stream.Close() failed: %v", err)
-		}
-		<-serverDone
-
-		row := latestLedgerEntry(t, store)
-		if row.ActualUSD == nil {
-			t.Fatalf("expected settled actual_usd after idle timeout")
-		}
-		if *row.ActualUSD < 0.0001 || *row.ActualUSD > row.EstimatedUSD {
-			t.Fatalf("conservative actual_usd = %.6f out of bounds [0.0001, %.6f]", *row.ActualUSD, row.EstimatedUSD)
-		}
-	})
-
-	t.Run("header deadline timeout aborts stalled handshake and releases semaphore", func(t *testing.T) {
-		store := newSQLiteTestSpendLedger(t)
-		serverDone := make(chan struct{})
-		release := make(chan struct{})
-
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			defer close(serverDone)
-			_, _ = io.Copy(io.Discard, r.Body)
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}))
-		defer func() {
-			close(release)
-			srv.Close()
-		}()
-
-		client, _ := newTestLLMClient(t, store, external.RuntimeSettings{
-			OpenRouterAPIKey:   testOpenRouterCanaryKey,
-			OpenRouterBaseURL:  srv.URL + "/api/v1",
-			OpenRouterModel:    "openai/gpt-5.6-luna",
-			SingleCallUSDLimit: 2.0,
-			DailyUSDLimit:      10.0,
-		}, clk, external.WithLLMConcurrency(1), external.WithLLMStreamTimeouts(50*time.Millisecond, 2*time.Second, 5*time.Second))
-
-		_, err := client.Stream(context.Background(), external.LLMRequest{
-			Messages:  []external.LLMMessage{{Role: "user", Content: "Stall before headers."}},
-			MaxTokens: 128,
-		})
-		if !errors.Is(err, domain.ErrExternalUnavailable) {
-			t.Fatalf("Stream err = %v, want domain.ErrExternalUnavailable", err)
-		}
-		<-serverDone
-
-		row := latestLedgerEntry(t, store)
-		if row.ActualUSD == nil {
-			t.Fatalf("expected settled actual_usd after header deadline timeout")
-		}
-		assertFloatEqual(t, "conservative timeout actual_usd", *row.ActualUSD, row.EstimatedUSD)
-	})
-
-	t.Run("stream HTTP 429 settles zero and releases semaphore", func(t *testing.T) {
-		store := newSQLiteTestSpendLedger(t)
-		srv := dummyvendor.New(t)
-		srv.Enqueue(dummyvendor.Load(t, "openrouter", "rate-limited-429"))
-
-		client, _ := newTestLLMClient(t, store, external.RuntimeSettings{
-			OpenRouterAPIKey:   testOpenRouterCanaryKey,
-			OpenRouterBaseURL:  srv.URL() + "/api/v1",
-			OpenRouterModel:    "openai/gpt-5.6-luna",
-			SingleCallUSDLimit: 2.0,
-			DailyUSDLimit:      10.0,
-		}, clk, external.WithLLMConcurrency(1))
-
-		_, err := client.Stream(context.Background(), external.LLMRequest{
-			Messages:  []external.LLMMessage{{Role: "user", Content: "Rate limited stream."}},
-			MaxTokens: 128,
-		})
-		if !errors.Is(err, domain.ErrExternalRateLimited) {
-			t.Fatalf("Stream err = %v, want domain.ErrExternalRateLimited", err)
-		}
-		row := latestLedgerEntry(t, store)
-		if row.ActualUSD == nil {
-			t.Fatalf("expected settled actual_usd on 429")
-		}
-		assertFloatEqual(t, "429 actual_usd", *row.ActualUSD, 0)
-		srv.AssertPositiveCallBudget(t, 0)
-	})
-
-	t.Run("inline SSE error frame redacts apiKey and caps diagnostic message length", func(t *testing.T) {
-		store := newSQLiteTestSpendLedger(t)
-
-		oversizedDetail := strings.Repeat("x", 900)
-		rawErrMsg := fmt.Sprintf("upstream rejected key=%s\x00 detail=%s", testOpenRouterCanaryKey, oversizedDetail)
-
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			flusher, _ := w.(http.Flusher)
-
-			frame, _ := json.Marshal(map[string]any{
-				"error": map[string]any{
-					"message": rawErrMsg,
-					"code":    502,
-				},
-			})
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}))
-		defer srv.Close()
-
-		client, _ := newTestLLMClient(t, store, external.RuntimeSettings{
-			OpenRouterAPIKey:   testOpenRouterCanaryKey,
-			OpenRouterBaseURL:  srv.URL + "/api/v1",
-			OpenRouterModel:    "openai/gpt-5.6-luna",
-			SingleCallUSDLimit: 2.0,
-			DailyUSDLimit:      10.0,
-		}, clk)
-
-		stream, err := client.Stream(context.Background(), external.LLMRequest{
-			Messages:  []external.LLMMessage{{Role: "user", Content: "Trigger inline SSE error."}},
-			MaxTokens: 128,
-		})
-		if err != nil {
-			t.Fatalf("Stream failed: %v", err)
-		}
-		defer func() { _ = stream.Close() }()
-
-		if _, ok := stream.Next(); ok {
-			t.Fatalf("expected stream.Next() to stop on inline SSE error frame")
-		}
-		streamErr := stream.Err()
-		if !errors.Is(streamErr, domain.ErrExternalUnavailable) {
-			t.Fatalf("stream.Err() = %v, want domain.ErrExternalUnavailable", streamErr)
-		}
-		errStr := streamErr.Error()
-		if strings.Contains(errStr, testOpenRouterCanaryKey) {
-			t.Fatalf("inline SSE error leaked apiKey: %s", errStr)
-		}
-		if !strings.Contains(errStr, "[REDACTED]") {
-			t.Fatalf("inline SSE error expected [REDACTED] marker, got: %s", errStr)
-		}
-		if strings.ContainsRune(errStr, '\x00') {
-			t.Fatalf("inline SSE error contained NUL byte")
-		}
-		// Error format is "<sentinel>: <sanitized detail>" where sanitized detail <= 600 bytes.
-		detail := strings.TrimPrefix(errStr, domain.ErrExternalUnavailable.Error()+": ")
-		if len(detail) > external.MaxLLMErrorDiagBytes {
-			t.Fatalf("inline SSE error detail len = %d, want <= %d", len(detail), external.MaxLLMErrorDiagBytes)
-		}
-	})
-
-	t.Run("direct Close after HTTP 200 before chunk 1 settles conservative reservation estimate", func(t *testing.T) {
-		store := newSQLiteTestSpendLedger(t)
-		serverDone := make(chan struct{})
-		release := make(chan struct{})
-
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			defer close(serverDone)
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			if flusher, ok := w.(http.Flusher); ok {
-				flusher.Flush()
-			}
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}))
-		defer func() {
-			close(release)
-			srv.Close()
-		}()
-
-		client, _ := newTestLLMClient(t, store, external.RuntimeSettings{
-			OpenRouterAPIKey:   testOpenRouterCanaryKey,
-			OpenRouterBaseURL:  srv.URL + "/api/v1",
-			OpenRouterModel:    "openai/gpt-5.6-luna",
-			SingleCallUSDLimit: 2.0,
-			DailyUSDLimit:      10.0,
-		}, clk, external.WithLLMConcurrency(1))
-
-		stream, err := client.Stream(context.Background(), external.LLMRequest{
-			Messages:  []external.LLMMessage{{Role: "user", Content: "Close immediately after 200."}},
-			MaxTokens: 256,
-		})
-		if err != nil {
-			t.Fatalf("Stream failed: %v", err)
-		}
-
-		// Close directly without ever calling Next() or observing [DONE].
-		if err := stream.Close(); err != nil {
-			t.Fatalf("stream.Close() failed: %v", err)
-		}
-		<-serverDone
-
-		row := latestLedgerEntry(t, store)
-		if row.ActualUSD == nil {
-			t.Fatalf("expected settled actual_usd after direct Close")
-		}
-		if *row.ActualUSD <= 0 {
-			t.Fatalf("direct Close after HTTP 200 settled %.6f, want conservative reservation estimate %.6f", *row.ActualUSD, row.EstimatedUSD)
-		}
-		assertFloatEqual(t, "direct Close conservative actual_usd", *row.ActualUSD, row.EstimatedUSD)
-		assertFloatEqual(t, "stream.Usage().SettledCostUSD", stream.Usage().SettledCostUSD, row.EstimatedUSD)
-	})
-}
-
-func TestLLMClient_StreamMidFlightCancelSettlesConservative(t *testing.T) {
-	clk := fakeclock.New(time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC))
-	store := newSQLiteTestSpendLedger(t)
-	serverDone := make(chan struct{})
-	release := make(chan struct{})
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer close(serverDone)
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		flusher, _ := w.(http.Flusher)
-
-		_, _ = fmt.Fprint(w, `data: {"id":"gen-cancel","model":"openai/gpt-5.6-luna","choices":[{"index":0,"delta":{"content":"First chunk before cancel"}}]}`+"\n\n")
-		if flusher != nil {
-			flusher.Flush()
-		}
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	defer func() {
-		close(release)
-		srv.Close()
-	}()
-
-	client, _ := newTestLLMClient(t, store, external.RuntimeSettings{
-		OpenRouterAPIKey:   testOpenRouterCanaryKey,
-		OpenRouterBaseURL:  srv.URL + "/api/v1",
-		OpenRouterModel:    "openai/gpt-5.6-luna",
-		SingleCallUSDLimit: 2.0,
-		DailyUSDLimit:      10.0,
-	}, clk, external.WithLLMConcurrency(1))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	stream, err := client.Stream(ctx, external.LLMRequest{
-		Messages:  []external.LLMMessage{{Role: "user", Content: "Generate a long B2B SEO report."}},
-		MaxTokens: 2048,
-	})
-	if err != nil {
-		t.Fatalf("Stream failed: %v", err)
-	}
-
-	chunk, ok := stream.Next()
-	if !ok || chunk.ContentDelta != "First chunk before cancel" {
-		t.Fatalf("first chunk = (%+v, %v), want content delta", chunk, ok)
-	}
-
-	// Cancel caller context BEFORE final usage chunk arrives, then close stream.
-	cancel()
-	if err := stream.Close(); err != nil {
-		t.Fatalf("stream.Close() failed: %v", err)
-	}
-	<-serverDone
-
-	row := latestLedgerEntry(t, store)
-	if row.ActualUSD == nil {
-		t.Fatalf("expected spend_ledger actual_usd to be settled despite cancelled caller ctx")
-	}
-	if *row.ActualUSD < 0.0001 || *row.ActualUSD > row.EstimatedUSD {
-		t.Fatalf("mid-flight cancel actual_usd = %.6f, want in [0.0001, %.6f]", *row.ActualUSD, row.EstimatedUSD)
-	}
-	assertFloatEqual(t, "stream.Usage().SettledCostUSD", stream.Usage().SettledCostUSD, *row.ActualUSD)
-
-	// Verify concurrency permit was cleanly released (concurrency=1 allows another call).
-	srv2 := dummyvendor.New(t)
-	srv2.Enqueue(dummyvendor.Load(t, "openrouter", "complete-fallback-tokens-200"))
-	client.SetSettingsForTest(staticSettingsProvider{settings: external.RuntimeSettings{
-		OpenRouterAPIKey:   testOpenRouterCanaryKey,
-		OpenRouterBaseURL:  srv2.URL() + "/api/v1",
-		OpenRouterModel:    "openai/gpt-5.6-luna",
-		SingleCallUSDLimit: 2.0,
-		DailyUSDLimit:      10.0,
-	}})
-	if _, err := client.Complete(context.Background(), external.LLMRequest{
-		Messages: []external.LLMMessage{{Role: "user", Content: "Verify semaphore released."}},
-	}); err != nil {
-		t.Fatalf("follow-up Complete after stream cancel failed (semaphore leak?): %v", err)
-	}
-	srv2.AssertPositiveCallBudget(t, 1)
-}
-
 func TestLLMClient_CheckConnectivity(t *testing.T) {
 	clk := fakeclock.New(time.Date(2026, 11, 29, 16, 0, 0, 0, time.UTC))
 
@@ -1402,4 +862,43 @@ func TestLLMClient_CheckConnectivity(t *testing.T) {
 		assertAllEntriesFreeZeroCost(t, store, 1)
 		srv.AssertPositiveCallBudget(t, 0)
 	})
+}
+
+// TestLLMClient_NoStreamingSurface guards the owner-approved removal of the unused
+// SSE streaming client: LLMClient exposes no Stream method and no non-test source in
+// this package declares a type whose name contains "Stream" (the former stream,
+// chunk and raw-chunk types).
+func TestLLMClient_NoStreamingSurface(t *testing.T) {
+	t.Parallel()
+
+	if _, ok := reflect.TypeOf(&external.LLMClient{}).MethodByName("Stream"); ok {
+		t.Errorf("LLMClient still exposes a Stream method")
+	}
+
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read package dir: %v", err)
+	}
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				if ts, ok := spec.(*ast.TypeSpec); ok && strings.Contains(ts.Name.Name, "Stream") {
+					t.Errorf("%s still declares streaming type %s", name, ts.Name.Name)
+				}
+			}
+		}
+	}
 }

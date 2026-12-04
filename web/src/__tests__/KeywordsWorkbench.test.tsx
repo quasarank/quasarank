@@ -4,11 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { KeywordsPage } from '../features/keywords/KeywordsPage';
-import {
-  deterministicTagColor,
-  javaHash31,
-  safeExternalHref,
-} from '../features/keywords/keywordsUtils';
+import { deterministicTagColor, javaHash31 } from '../features/keywords/keywordsUtils';
 import {
   BudgetSummaryResponseSchema,
   DeletedResponseSchema,
@@ -32,6 +28,7 @@ import {
   type KeywordCountryInfo,
   type Project,
 } from '../lib/api';
+import { safeExternalHref } from '../lib/url';
 import { errorRoute, mockApiRoutes, okRoute, type ApiRoute } from '../test/api-fixtures';
 
 class MockEventSource {

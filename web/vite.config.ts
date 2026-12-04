@@ -15,7 +15,6 @@ export default defineConfig({
       '/mcp': { target: backendTarget, changeOrigin: false },
       '/r/': { target: backendTarget, changeOrigin: false },
       '/e/': { target: backendTarget, changeOrigin: false },
-      '/report-map/': { target: backendTarget, changeOrigin: false },
       '/report-widgets/': { target: backendTarget, changeOrigin: false },
     },
   },

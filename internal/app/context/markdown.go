@@ -100,6 +100,12 @@ func RenderMarkdownDigest(c ProjectContext) string {
 	}
 	pushSection(&lines, logHeading, logLines)
 
+	templateLines := make([]string, 0, len(c.ReportTemplates))
+	for _, tmpl := range c.ReportTemplates {
+		templateLines = append(templateLines, fmt.Sprintf("- %s: %s [id: %s]", tmpl.Name, tmpl.Description, tmpl.ID.String()))
+	}
+	pushSection(&lines, "Report templates", templateLines)
+
 	if len(c.MissingSections) > 0 {
 		lines = append(lines, "Missing sections: "+strings.Join(c.MissingSections, ", "))
 	} else {

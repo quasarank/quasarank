@@ -1,0 +1,34 @@
+{
+  "vendor": "ga4",
+  "name": "invalid-argument-400",
+  "provenance": "Google Analytics Data API v1beta runReport reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v1beta/properties/123456:runReport",
+    "headers": {
+      "Authorization": "Bearer *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": [
+      "dateRanges.0.startDate",
+      "dateRanges.0.endDate",
+      "metrics",
+      "keepEmptyRows",
+      "returnPropertyQuota"
+    ]
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": 400,
+        "message": "Please remove sessionKeyEventRate to make the request compatible. The request dimensions and metrics are incompatible.",
+        "status": "INVALID_ARGUMENT"
+      }
+    }
+  }
+}

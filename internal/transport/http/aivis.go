@@ -75,7 +75,7 @@ func (s *Server) writeAIVisError(w http.ResponseWriter, r *http.Request, err err
 		if status >= http.StatusInternalServerError && s.logger != nil {
 			s.logger.ErrorContext(r.Context(), "ai visibility http handler error",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", redactedRequestPath(r)),
 				slog.String("code", code),
 				slog.String("err", s.sanitizeExternalText(err.Error())),
 			)
@@ -108,7 +108,7 @@ func (s *Server) writeAIVisError(w http.ResponseWriter, r *http.Request, err err
 		if s.logger != nil {
 			s.logger.ErrorContext(r.Context(), "ai visibility remote capability error",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", redactedRequestPath(r)),
 				slog.String("code", aivis.CodeEvaluatorUnavailable),
 				slog.String("err", s.sanitizeExternalText(err.Error())),
 			)
@@ -125,7 +125,7 @@ func (s *Server) writeAIVisError(w http.ResponseWriter, r *http.Request, err err
 		if s.logger != nil {
 			s.logger.ErrorContext(r.Context(), "ai visibility invalid upstream response",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", redactedRequestPath(r)),
 				slog.String("code", "INVALID_RESPONSE"),
 				slog.String("err", s.sanitizeExternalText(err.Error())),
 			)

@@ -17,18 +17,6 @@ const (
 	MaxExcludePathLength = 200
 )
 
-// SplitExcludePathsInput splits multi-line user input into trimmed non-empty exclude patterns.
-func SplitExcludePathsInput(raw string) []string {
-	lines := strings.Split(raw, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
-}
-
 // ValidateExcludePaths trims and validates excludePaths patterns against Spec §4.3.2
 // bounds (<= 20 entries, each 1..200 characters matching ^[/*]\S*$).
 func ValidateExcludePaths(patterns []string) ([]string, error) {

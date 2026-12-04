@@ -12,7 +12,10 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/quasarank/quasarank/internal/app/aivis"
+	"github.com/quasarank/quasarank/internal/app/google"
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
@@ -488,5 +491,63 @@ func TestMapToolError_TypedNilAiVisibilityErrorDoesNotPanic(t *testing.T) {
 	}
 	if got := errorCode(t, out); got != "internal_error" {
 		t.Fatalf("code = %q, want %q", got, "internal_error")
+	}
+}
+
+func TestIntegrationsURL_StdioFallbackIsAbsolute(t *testing.T) {
+	pid := uuid.MustParse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b")
+	const suffix = "/projects/6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b/integrations"
+	cases := []struct {
+		name     string
+		ctx      context.Context
+		fallback string
+		want     string
+	}{
+		{"no caller and no fallback", context.Background(), "", "http://127.0.0.1:7810" + suffix},
+		{"fallback base", context.Background(), "http://127.0.0.1:9911/", "http://127.0.0.1:9911" + suffix},
+		{"caller base wins", WithCaller(context.Background(), CallerInfo{BaseURL: "http://127.0.0.1:7811/"}), "http://127.0.0.1:9911", "http://127.0.0.1:7811" + suffix},
+		{"empty caller base uses fallback", WithCaller(context.Background(), CallerInfo{Source: "mcp_stdio"}), "http://127.0.0.1:9912", "http://127.0.0.1:9912" + suffix},
+	}
+	for _, tc := range cases {
+		got := integrationsURL(tc.ctx, pid, tc.fallback)
+		if got != tc.want {
+			t.Errorf("%s: integrationsURL = %q, want %q", tc.name, got, tc.want)
+		}
+		if !strings.HasPrefix(got, "http://127.0.0.1:") {
+			t.Errorf("%s: %q is not an absolute loopback URL", tc.name, got)
+		}
+	}
+}
+
+func TestMapToolError_FirstPartySentinels(t *testing.T) {
+	quota := &google.APIError{Sentinel: domain.ErrQuotaExhausted, HTTPStatus: 429, RetryAfterSeconds: 120, Message: "Bearer ya29-SECRET quota"}
+	out := MapToolError("get_search_console_performance", quota, nil)
+	if code := errorCode(t, out); code != "quota_exhausted" {
+		t.Fatalf("quota code = %q", code)
+	}
+	if got := structured(t, out)["retryAfterSeconds"]; got != 120 {
+		t.Fatalf("retryAfterSeconds = %v, want 120", got)
+	}
+	cases := map[string]error{
+		"transient_error":       &google.APIError{Sentinel: domain.ErrTransientUpstream, Timeout: true, Message: "Bearer ya29-SECRET"},
+		"malformed_response":    &google.APIError{Sentinel: domain.ErrMalformedResponse, HTTPStatus: 200, Message: "Bearer ya29-SECRET"},
+		"forbidden":             fmt.Errorf("%w: the connected account is not a verified user of this site", domain.ErrForbidden),
+		"auth_config_missing":   domain.ErrAuthConfigMissing,
+		"not_connected":         domain.ErrNotConnected,
+		"property_not_selected": domain.ErrPropertyNotSelected,
+		"requires_reconnect":    &google.APIError{Sentinel: domain.ErrRequiresReconnect, HTTPStatus: 401},
+		"api_disabled":          &google.APIError{Sentinel: domain.ErrAPIDisabled, HTTPStatus: 403, API: "Search Console API"},
+		"site_inaccessible":     &google.APIError{Sentinel: domain.ErrSiteInaccessible, HTTPStatus: 403},
+		"property_inaccessible": &google.APIError{Sentinel: domain.ErrPropertyInaccessible, HTTPStatus: 403},
+		"report_incompatible":   &google.APIError{Sentinel: domain.ErrReportIncompatible, HTTPStatus: 400},
+	}
+	for want, err := range cases {
+		out := MapToolError("tool", err, nil)
+		if code := errorCode(t, out); code != want {
+			t.Errorf("%v: code = %q, want %q", err, code, want)
+		}
+		if strings.Contains(out.Text, "ya29-SECRET") || strings.Contains(out.Text, "domain:") {
+			t.Errorf("%s: text leaks upstream detail: %q", want, out.Text)
+		}
 	}
 }

@@ -30,7 +30,7 @@ import {
   type RelevantPagesFilterDraft,
 } from './domainValidation';
 
-export interface TopPagesTabProps {
+interface TopPagesTabProps {
   projectId: string;
   target: string;
   scope: DomainScope;

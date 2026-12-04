@@ -1,8 +1,8 @@
 # Quasarank Lite
 
-Local-first, single-binary SEO and GEO workbench for B2B SaaS (MIT open-source edition). Built with Go, CLI, MCP server, embedded React UI, and SQLite (default) or PostgreSQL 16.
+Local-first, single-binary SEO and GEO workbench (MIT open-source edition) — built to help your site rank everywhere search happens. Built with Go, CLI, MCP server, embedded React UI, and SQLite (default) or PostgreSQL 16.
 
-Quasarank Lite is SEO-first: traditional organic search is the foundation, with generative engine optimization (GEO) layered on top. It targets lean founders, product and growth marketers, and SEO operators at growth-stage B2B SaaS companies (vertical SaaS, DevTools, security/compliance, workflow, and AI-native B2B SaaS) and B2B SaaS agencies.
+Quasarank Lite is SEO-first: traditional organic search is the foundation, with generative engine optimization (GEO) layered on top. It is built for technical SEO specialists, developers, and growth teams, in-house or at agencies that manage several client sites, on websites in any industry. Technical site audits (indexability, thin and duplicate content, orphan pages) and keyword cannibalization checks sit alongside keyword research, rank tracking, and AI visibility, all driven from the CLI, MCP clients, or the embedded UI.
 
 Quasarank Cloud (managed platform): [https://quasarank.com/](https://quasarank.com/) · Documentation & Deployment Guide: [https://quasarank.com/docs](https://quasarank.com/docs)
 

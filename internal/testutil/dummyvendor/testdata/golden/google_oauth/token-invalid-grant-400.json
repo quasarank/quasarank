@@ -1,0 +1,15 @@
+{
+  "vendor": "google_oauth",
+  "name": "token-invalid-grant-400",
+  "provenance": "Google OAuth 2.0 token/userinfo/revoke reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/token",
+    "headers": {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+  },
+  "response": {
+    "status": 400,
+    "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+    "body": {"error":"invalid_grant","error_description":"Token has been expired or revoked."}
+  }
+}

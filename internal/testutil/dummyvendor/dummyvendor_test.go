@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -424,6 +425,54 @@ var (
 	urlHostRegexp = regexp.MustCompile(`https?://([^/"\s]+)`)
 )
 
+// isGoogleGotoWrapper reports a Google SERP /goto redirect wrapper: host www.google.com
+// followed by the path "/goto" and then the URL's end or its query. DataForSEO returns it
+// as an organic item's url, and the free goto_url_converter unwraps it; the wrapper is a
+// SERP item shape that clients never fetch, so cassettes may carry it verbatim. after is
+// the input following the host; only its path prefix is inspected, so a URL nested in the
+// wrapper's query is still scanned as a separate match.
+func isGoogleGotoWrapper(hostport string, after []byte) bool {
+	if !strings.EqualFold(hostport, "www.google.com") || !bytes.HasPrefix(after, []byte("/goto")) {
+		return false
+	}
+	rest := after[len("/goto"):]
+	return len(rest) == 0 || bytes.IndexByte([]byte("?\" \t\n"), rest[0]) >= 0
+}
+
+// disallowedCassetteURLHosts returns the host of every URL in raw that is neither under
+// example.com, example.org or example.net nor a Google /goto wrapper. The host-only regex
+// never consumes a path or query, so every nested URL is scanned on its own.
+func disallowedCassetteURLHosts(raw []byte) []string {
+	var bad []string
+	for _, m := range urlHostRegexp.FindAllSubmatchIndex(raw, -1) {
+		host := string(raw[m[2]:m[3]])
+		if !allowedCassetteHost(host) && !isGoogleGotoWrapper(host, raw[m[3]:]) {
+			bad = append(bad, host)
+		}
+	}
+	return bad
+}
+
+func TestDisallowedCassetteURLHosts_ScansNestedURLs(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{`"url": "https://www.google.com/goto?url=abc"`, nil},
+		{`"url": "https://www.google.com/goto"`, nil},
+		{`"url": "https://alpha.example.org/x?u=https://www.example.com/p"`, nil},
+		{`"url": "https://alpha.example.org/x?u=https://real-customer.io/p"`, []string{"real-customer.io"}},
+		{`"url": "https://www.google.com/goto?url=https://real-customer.io/p"`, []string{"real-customer.io"}},
+		{`"url": "https://www.google.com/search?q=x"`, []string{"www.google.com"}},
+		{`"url": "https://www.google.com/gotox"`, []string{"www.google.com"}},
+		{`"url": "https://real-customer.io/goto?url=abc"`, []string{"real-customer.io"}},
+	} {
+		if got := disallowedCassetteURLHosts([]byte(tc.raw)); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("disallowedCassetteURLHosts(%s) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func allowedCassetteHost(hostport string) bool {
 	host := hostport
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
@@ -478,10 +527,8 @@ func TestGoldenLibrary_AllCassettesParseAndAreSanitized(t *testing.T) {
 		if m := secretPattern.Find(raw); m != nil {
 			t.Errorf("%s: contains a secret-shaped token %q", p, m)
 		}
-		for _, m := range urlHostRegexp.FindAllSubmatch(raw, -1) {
-			if !allowedCassetteHost(string(m[1])) {
-				t.Errorf("%s: URL host %q is not under example.com, example.org or example.net", p, m[1])
-			}
+		for _, host := range disallowedCassetteURLHosts(raw) {
+			t.Errorf("%s: URL host %q is not under example.com, example.org or example.net", p, host)
 		}
 		if bytes.Contains(raw, []byte("/opt/")) {
 			t.Errorf("%s: contains an internal host path (/opt/)", p)

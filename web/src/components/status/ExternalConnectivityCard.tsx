@@ -26,7 +26,7 @@ const badgeVariants = cva(
   },
 );
 
-export interface ExternalConnectivityCardProps {
+interface ExternalConnectivityCardProps {
   providers?: BudgetSummaryResponse['providers'];
 }
 

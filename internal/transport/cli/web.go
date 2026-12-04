@@ -27,6 +27,7 @@ import (
 	"github.com/quasarank/quasarank/internal/app/domainintel"
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/app/keywords"
+	"github.com/quasarank/quasarank/internal/app/opportunities"
 	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/app/scrape"
 	"github.com/quasarank/quasarank/internal/config"
@@ -159,13 +160,15 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 			reg, err := newProviderRegistry(cfg, deps.AuditNetGuard, provider.LocalImplementations{
 				AIVisibilityEvaluator: aivis.NewLocalEvaluator(),
 				SearchDataEnricher:    extRT.serpEnricher,
+				OpportunityScorer:     opportunities.NewLocalScorer(),
 			})
 			if err != nil {
 				return fmt.Errorf("init provider registry: %w", err)
 			}
 
 			projectsSvc := projects.NewService(bundle.Projects)
-			projCtxSvc := projctx.NewService(bundle.Context, projectsSvc)
+			reportTemplates := newReportTemplates(bundle, projectsSvc)
+			projCtxSvc := projctx.NewService(bundle.Context, projectsSvc, projctx.WithReportTemplates(reportTemplates))
 			jobsStore := bundle.Jobs
 			jobsRepo := jobs.NewRepository(jobsStore)
 			jobsEngine := jobs.NewEngine(jobsStore, broker, jobs.EngineConfig{})
@@ -245,6 +248,19 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 				TrackingSeeder: aivis.NewWebsiteTrackingSeederAdapter(aivisRT.config, logger),
 				Logger:         logger,
 			})
+			firstParty, err := newFirstPartyRuntime(firstPartyRuntimeOptions{
+				cfg:       cfg,
+				deps:      deps,
+				bundle:    bundle,
+				cache:     cache,
+				masterKey: masterKey,
+				projects:  projectsSvc,
+				registry:  reg,
+				logger:    logger,
+			})
+			if err != nil {
+				return err
+			}
 			locationCatalog := keywords.NewLocationCatalog(extRT.dfs, cache)
 			keywordsSvc := keywords.NewService(keywords.ServiceOptions{
 				Repo:        bundle.KeywordsRepo,
@@ -258,8 +274,23 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 				},
 				WebsiteResearcher: websiteSvc,
 				TrackerTopics:     aivisRT.config,
+				GSCSeeds:          firstParty.seeds,
 				Logger:            logger,
 			})
+			rankRT := newRankRuntime(rankRuntimeOptions{
+				repo:         bundle.RankRepo,
+				projects:     projectsSvc,
+				keywordsRepo: bundle.KeywordsRepo,
+				keywords:     keywordsSvc,
+				external:     extRT,
+				jobsRepo:     jobsRepo,
+				jobsEngine:   jobsEngine,
+				events:       broker,
+				logger:       logger,
+			})
+			if err := jobsEngine.Register(rankRT.job); err != nil {
+				return fmt.Errorf("register rank_check handler: %w", err)
+			}
 			aivisStateless := newAIVisStatelessRuntime(aivisStatelessRuntimeOptions{
 				repo:              bundle.AIVisRepo,
 				runtime:           aivisRT,
@@ -284,11 +315,26 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 				Locations:   locationCatalog,
 				Logger:      logger,
 			})
+			// The process's one WidgetStore (A50-8): the MCP tools and the embed
+			// snapshot resolver share it through the reporting runtime.
+			widgets := mcptransport.NewWidgetStore(cache, projectsSvc, logger)
+			reporting := newReportingRuntime(reportingRuntimeOptions{
+				bundle:    bundle,
+				cache:     cache,
+				projects:  projectsSvc,
+				templates: reportTemplates,
+				masterKey: masterKey,
+				widgets:   widgets,
+				logger:    logger,
+				gsc:       firstParty.gsc,
+				ga4:       firstParty.ga4,
+				rank:      rankRT.service,
+			})
 
 			// /mcp serves the same services as the REST API. BearerToken comes from the
 			// resolved startup configuration (Process ENV > .env); restart quasarank web
 			// to pick up token changes written to .env.
-			mcpRegistry, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
+			toolDeps := mcptransport.ToolDeps{
 				ProjectToolDeps:    mcptransport.ProjectToolDeps{Projects: projectsSvc, Context: projCtxSvc, Website: websiteSvc},
 				KeywordsToolDeps:   mcptransport.KeywordsToolDeps{Keywords: keywordsSvc},
 				AuditToolDeps:      mcptransport.AuditToolDeps{Audits: auditSvc},
@@ -300,9 +346,16 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 					Research: aivisStateless.research,
 					Explorer: aivisStateless.explorer,
 				},
-				Widgets: mcptransport.NewWidgetStore(cache, projectsSvc, logger),
-				Logger:  logger,
-			})
+				RankToolDeps:     mcptransport.RankToolDeps{Rank: rankRT.service},
+				GSCToolDeps:      mcptransport.GSCToolDeps{GSC: firstParty.gsc},
+				GA4ToolDeps:      mcptransport.GA4ToolDeps{GA4: firstParty.ga4, Opportunities: firstParty.opportunities},
+				IndexNowToolDeps: mcptransport.IndexNowToolDeps{IndexNow: firstParty.indexnow},
+				ReportsToolDeps:  mcptransport.ReportsToolDeps{Reports: reporting.reports, Templates: reporting.templates},
+				Widgets:          reporting.widgets,
+				Logger:           logger,
+				FallbackBaseURL:  "http://" + boundAddr,
+			}
+			mcpRegistry, err := mcptransport.NewDefaultRegistry(toolDeps)
 			if err != nil {
 				return fmt.Errorf("build mcp tool registry: %w", err)
 			}
@@ -334,6 +387,18 @@ func newWebCmd(deps Deps, gf *globalFlags) *cobra.Command {
 			httpOpts.AIVisBrandLookup = aivisStateless.brandLookup
 			httpOpts.Backlinks = backlinksSvc
 			httpOpts.DomainIntel = domainIntelSvc
+			httpOpts.Google = firstParty.google
+			httpOpts.GSC = firstParty.gsc
+			httpOpts.GA4 = firstParty.ga4
+			httpOpts.Opportunities = firstParty.opportunities
+			httpOpts.IndexNow = firstParty.indexnow
+			httpOpts.Rank = rankRT.service
+			httpOpts.Dashboard = reporting.dashboard
+			httpOpts.Reports = reporting.reports
+			httpOpts.ReportTemplates = reporting.templates
+			httpOpts.Embeds = reporting.embeds
+			httpOpts.ListenAddr = boundAddr
+			deps.observeWiring(compositionWiring{root: "web", toolDeps: toolDeps, reporting: reporting, http: &httpOpts})
 
 			srv, err := httpserver.New(httpOpts)
 			if err != nil {

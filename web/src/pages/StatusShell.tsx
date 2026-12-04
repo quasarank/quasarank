@@ -157,7 +157,7 @@ export function StatusShell() {
                 {healthQuery.data?.service ?? 'Loading service...'}
               </h1>
               <p className="text-sm text-slate-500">
-                Quasarank Lite · SEO &amp; GEO for B2B SaaS · workbench status
+                Quasarank Lite · SEO &amp; GEO Workbench · status
                 {versionLabel ? ` · ${versionLabel}` : ''}
               </p>
             </div>

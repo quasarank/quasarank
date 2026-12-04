@@ -56,7 +56,7 @@ function MetadataRow({ label, value, mono = false }: MetadataRowProps) {
   );
 }
 
-export interface PageInspectorDrawerProps {
+interface PageInspectorDrawerProps {
   projectId: string;
   auditId: string;
   pageId: string | null;

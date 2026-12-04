@@ -191,7 +191,7 @@ func decodeBacklinksTaskReq(t *testing.T, body []byte) map[string]any {
 }
 
 func TestBacklinksTools_SliceRegistrationSchemasAndSAMStripping(t *testing.T) {
-	defs := BacklinksTools(BacklinksToolDeps{})
+	defs := BacklinksTools(BacklinksToolDeps{}, nil)
 	if len(defs) != 2 {
 		t.Fatalf("BacklinksTools returned %d defs, want 2", len(defs))
 	}

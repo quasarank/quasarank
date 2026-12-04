@@ -28,7 +28,7 @@ import {
   parseExcludeDomains,
 } from './domainValidation';
 
-export interface SerpCompetitorsTabProps {
+interface SerpCompetitorsTabProps {
   projectId: string;
   defaultDomain: string;
   locationCode: number;
@@ -300,7 +300,7 @@ export function SerpCompetitorsTab({
                   setSubmitError(null);
                   setEstimateResp(null);
                 }}
-                placeholder={'b2b crm software\nenterprise workflow automation, cloud erp'}
+                placeholder={'crm software\nenterprise workflow automation, cloud erp'}
                 className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-xs focus:border-slate-900 focus:outline-none"
               />
             </div>

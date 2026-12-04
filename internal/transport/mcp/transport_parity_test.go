@@ -21,8 +21,11 @@ import (
 
 	"github.com/quasarank/quasarank/internal/app/audit"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/google"
+	"github.com/quasarank/quasarank/internal/app/gsc"
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/app/reports"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/infra/db"
 	"github.com/quasarank/quasarank/internal/infra/filecache"
@@ -43,7 +46,12 @@ var (
 	parityUUID      = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 	parityTimestamp = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
 	parityLoopback  = regexp.MustCompile(`http://(127\.0\.0\.1|localhost):\d+`)
+	// parityShareToken masks the random 32-character report share token.
+	parityShareToken = regexp.MustCompile(`/r/share/[A-Za-z0-9_-]{32}`)
 )
+
+// parityMasterKey encrypts report share tokens in the in-process registries.
+var parityMasterKey = []byte(strings.Repeat("p", 32))
 
 // parityCall is one step's normalized result.
 type parityCall struct {
@@ -54,8 +62,17 @@ type parityCall struct {
 
 // parityRun is everything one transport observed.
 type parityRun struct {
-	Tools []any        `json:"tools"`
-	Calls []parityCall `json:"calls"`
+	Tools     []any        `json:"tools"`
+	Resources any          `json:"resources"`
+	Calls     []parityCall `json:"calls"`
+}
+
+// parityAppsClient returns an MCP Apps capable client, so every transport
+// negotiates the 77-tool catalog and the research widget resource.
+func parityAppsClient(info *mcp.Implementation) *mcp.Client {
+	return mcp.NewClient(info, &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{Extensions: map[string]any{
+		mcptransport.MCPAppsExtensionID: map[string]any{"mimeTypes": []any{mcptransport.MCPAppsResourceMIMEType}},
+	}}})
 }
 
 // parityIDKeys are object keys whose string values are per-run identifiers (UUIDs or the
@@ -91,6 +108,7 @@ func parityNormalize(t *testing.T, label string, v any) any {
 	s := parityUUID.ReplaceAllString(string(raw), "<uuid>")
 	s = parityTimestamp.ReplaceAllString(s, "<time>")
 	s = parityLoopback.ReplaceAllString(s, "http://<loopback>")
+	s = parityShareToken.ReplaceAllString(s, "/r/share/<token>")
 	s = strings.ReplaceAll(s, label, "<transport>")
 	var out any
 	if err := json.Unmarshal([]byte(s), &out); err != nil {
@@ -150,9 +168,18 @@ func runParityScenario(t *testing.T, label string, cs *mcp.ClientSession, siteUR
 		toolNames[tool.Name] = true
 		run.Tools = append(run.Tools, parityNormalize(t, label, tool))
 	}
-	if len(run.Tools) < 11 {
-		t.Fatalf("%s: tools/list returned %d tools, want at least 11", label, len(run.Tools))
+	if len(run.Tools) != 77 {
+		t.Fatalf("%s: tools/list returned %d tools, want the 77-tool MCP Apps catalog", label, len(run.Tools))
 	}
+	resources, err := cs.ListResources(ctx, nil)
+	if err != nil || len(resources.Resources) != 1 || resources.Resources[0].URI != mcptransport.MCPWidgetURI {
+		t.Fatalf("%s: resources/list = %+v, %v; want the research widget", label, resources, err)
+	}
+	read, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: mcptransport.MCPWidgetURI})
+	if err != nil || len(read.Contents) != 1 || !strings.Contains(read.Contents[0].Text, "<html") {
+		t.Fatalf("%s: resources/read = %+v, %v; want the widget HTML", label, read, err)
+	}
+	run.Resources = parityNormalize(t, label, map[string]any{"list": resources.Resources, "read": read.Contents})
 	for _, core := range []string{
 		"list_projects", "create_project", "get_project_context", "update_project_context",
 		"run_site_audit", "list_site_audits", "delete_site_audit", "get_audit_status",
@@ -232,6 +259,43 @@ func runParityScenario(t *testing.T, label string, cs *mcp.ClientSession, siteUR
 		t.Fatalf("%s: audit finished with %v", label, status)
 	}
 	call("get_audit_issues", map[string]any{"projectId": pid, "auditId": aid})
+
+	// Group 11: reports and report templates.
+	call("list_report_templates", map[string]any{"projectId": pid})
+	tmpl := call("save_report_template", map[string]any{
+		"projectId": pid, "name": "Parity brief", "description": "Parity template.", "instructions": "Summarize the audit.",
+	})
+	tid, _ := tmpl["templateId"].(string)
+	saved := call("save_report", map[string]any{
+		"projectId": pid, "title": "Parity report", "summary": "Parity summary.", "skill": "seo-report", "templateId": tid,
+		"html": "<!doctype html><html><body><h1>Parity</h1><pre>`x` ${y}</pre></body></html>",
+	})
+	rid, _ := saved["reportId"].(string)
+	if tid == "" || rid == "" {
+		t.Fatalf("%s: save_report_template/save_report returned no id: %v %v", label, tmpl, saved)
+	}
+	call("list_reports", map[string]any{"projectId": pid})
+	call("get_report", map[string]any{"projectId": pid, "reportId": rid, "includeHtml": true})
+	call("set_report_sharing", map[string]any{"projectId": pid, "reportId": rid, "public": true})
+	call("set_report_sharing", map[string]any{"projectId": pid, "reportId": rid, "public": true})
+	call("get_report", map[string]any{"projectId": pid, "reportId": rid})
+	call("set_report_sharing", map[string]any{"projectId": pid, "reportId": rid, "public": false})
+	call("delete_report", map[string]any{"projectId": pid, "reportId": rid})
+	call("delete_report_template", map[string]any{"projectId": pid, "templateId": tid})
+
+	// Group 12: MCP Apps widgets. The project has no Search Console
+	// connection, so the source returns the cached not-connected prompt.
+	prompt := call("get_search_console_performance", map[string]any{"projectId": pid})
+	resultID, _ := prompt["resultId"].(string)
+	if resultID == "" || prompt["reason"] != "not_connected" {
+		t.Fatalf("%s: get_search_console_performance = %v, want a not-connected prompt with a resultId", label, prompt)
+	}
+	call("show_search_console_performance", map[string]any{"projectId": pid, "resultId": resultID})
+	missing, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "show_serp_results", Arguments: map[string]any{"projectId": pid, "resultId": resultID}})
+	if err != nil || !missing.IsError {
+		t.Fatalf("%s: show_serp_results with a GSC resultId = %+v, %v; want a not_found tool error", label, missing, err)
+	}
+	run.Calls = append(run.Calls, parityCall{Tool: "show_serp_results", IsError: true, Structured: parityNormalize(t, label, missing.StructuredContent)})
 	return run
 }
 
@@ -251,7 +315,24 @@ func assertJSONRPCOnly(t *testing.T, raw string) {
 func buildParityRegistry(t *testing.T, bundle *db.Bundle, logger *slog.Logger) (*mcptransport.Registry, *provider.Registry) {
 	t.Helper()
 	projSvc := projects.NewService(bundle.Projects)
-	ctxSvc := projctx.NewService(bundle.Context, projSvc)
+	templateSvc := reports.NewTemplateService(bundle.ReportTemplates, projSvc, time.Now)
+	ctxSvc := projctx.NewService(bundle.Context, projSvc, projctx.WithReportTemplates(templateSvc))
+	parityCache := filecache.New(t.TempDir())
+	googleSvc := google.NewService(google.ServiceOptions{
+		MasterKey: parityMasterKey,
+		Store:     bundle.GoogleConnections,
+		Projects:  projSvc,
+		Cache:     parityCache,
+		HTTP:      netguard.NewTestClientAllowLoopback(),
+	})
+	gscSvc := gsc.NewService(gsc.ServiceOptions{Google: googleSvc, Cache: parityCache, HTTP: netguard.NewTestClientAllowLoopback()})
+	reportSvc := reports.NewService(reports.ServiceDeps{
+		Repo:      bundle.Reports,
+		Templates: bundle.ReportTemplates,
+		Projects:  projSvc,
+		MasterKey: parityMasterKey,
+		Now:       time.Now,
+	})
 	engine := jobs.NewEngine(bundle.Jobs, nil, jobs.EngineConfig{
 		Concurrency: 2, PollInterval: 25 * time.Millisecond, WatchdogInterval: time.Hour, ScheduleTickInterval: time.Hour,
 	})
@@ -288,6 +369,8 @@ func buildParityRegistry(t *testing.T, bundle *db.Bundle, logger *slog.Logger) (
 	reg, err := mcptransport.NewDefaultRegistry(mcptransport.ToolDeps{
 		ProjectToolDeps: mcptransport.ProjectToolDeps{Projects: projSvc, Context: ctxSvc},
 		AuditToolDeps:   mcptransport.AuditToolDeps{Audits: auditSvc},
+		ReportsToolDeps: mcptransport.ReportsToolDeps{Reports: reportSvc, Templates: templateSvc},
+		GSCToolDeps:     mcptransport.GSCToolDeps{GSC: gscSvc},
 		Widgets:         mcptransport.NewWidgetStore(cache, projSvc, logger),
 		Logger:          logger,
 	})
@@ -355,14 +438,17 @@ func runTransportParityForBackend(t *testing.T, backend string) parityRun {
 		parityClean(t, pool)
 		t.Cleanup(func() { parityClean(t, pool) })
 		bundle := &db.Bundle{
-			Provider: config.DBProviderPostgres,
-			Projects: postgres.NewProjectRepository(pool),
-			Claims:   postgres.NewClaimStore(pool),
-			Context:  postgres.NewContextStore(pool),
-			Jobs:     postgres.NewJobsStore(pool),
-			Audits:   postgres.NewAuditRepository(pool),
-			Ping:     pool.Ping,
-			Close:    func() {},
+			Provider:          config.DBProviderPostgres,
+			Projects:          postgres.NewProjectRepository(pool),
+			Claims:            postgres.NewClaimStore(pool),
+			Context:           postgres.NewContextStore(pool),
+			Jobs:              postgres.NewJobsStore(pool),
+			Audits:            postgres.NewAuditRepository(pool),
+			Reports:           postgres.NewReportRepository(pool),
+			ReportTemplates:   postgres.NewReportTemplateRepository(pool),
+			GoogleConnections: postgres.NewGoogleConnectionStore(pool),
+			Ping:              pool.Ping,
+			Close:             func() {},
 		}
 		inmemReg, httpProvReg = buildParityRegistry(t, bundle, logger)
 		httpReg = inmemReg
@@ -392,7 +478,7 @@ func runTransportParityForBackend(t *testing.T, backend string) parityRun {
 		if err != nil {
 			t.Fatalf("in-memory server connect: %v", err)
 		}
-		cs, err := mcp.NewClient(clientInfo, nil).Connect(ctx, clientT, nil)
+		cs, err := parityAppsClient(clientInfo).Connect(ctx, clientT, nil)
 		if err != nil {
 			t.Fatalf("in-memory client connect: %v", err)
 		}
@@ -419,7 +505,7 @@ func runTransportParityForBackend(t *testing.T, backend string) parityRun {
 			return cmd.ExecuteContext(context.Background())
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		cs, err := stdio.Connect(ctx, mcp.NewClient(clientInfo, nil))
+		cs, err := stdio.Connect(ctx, parityAppsClient(clientInfo))
 		if err != nil {
 			stdio.CloseStdin()
 			t.Fatalf("stdio connect: %v (stderr=%s)", err, stderr.String())
@@ -453,7 +539,7 @@ func runTransportParityForBackend(t *testing.T, backend string) parityRun {
 		ts := httptest.NewServer(httpSrv.Handler())
 		defer ts.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		cs, err := mcp.NewClient(clientInfo, nil).Connect(ctx, &mcp.StreamableClientTransport{
+		cs, err := parityAppsClient(clientInfo).Connect(ctx, &mcp.StreamableClientTransport{
 			Endpoint: ts.URL + httpserver.MCPPath, HTTPClient: &http.Client{},
 		}, nil)
 		if err != nil {
@@ -491,6 +577,9 @@ func runTransportParityForBackend(t *testing.T, backend string) parityRun {
 	want := runs["zqinmem"]
 	for _, label := range []string{"zqstdio", "zqhttp"} {
 		got := runs[label]
+		if !reflect.DeepEqual(want.Resources, got.Resources) {
+			t.Fatalf("resources differ between inmemory and %s", label)
+		}
 		if !reflect.DeepEqual(want.Tools, got.Tools) {
 			w, _ := json.MarshalIndent(want.Tools, "", "  ")
 			g, _ := json.MarshalIndent(got.Tools, "", "  ")

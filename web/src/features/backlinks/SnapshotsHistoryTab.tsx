@@ -14,7 +14,7 @@ import {
   formatBacklinksTimestamp,
 } from './backlinksValidation';
 
-export interface SnapshotsHistoryTabProps {
+interface SnapshotsHistoryTabProps {
   projectId: string;
   target: string;
   scope: BacklinksScope;

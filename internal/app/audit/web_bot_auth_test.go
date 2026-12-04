@@ -195,9 +195,6 @@ func TestWebBotAuth_OutboundRequestSigning_AndDirectoryVerification(t *testing.T
 	if !signer.Enabled() {
 		t.Fatal("Enabled() = false with valid JWK and origin")
 	}
-	if got := signer.SignatureAgentOrigin(); got != wbaTestOrigin {
-		t.Fatalf("SignatureAgentOrigin() = %q, want %q", got, wbaTestOrigin)
-	}
 
 	// --- Signed directory response (binding0) ---
 	rec := httptest.NewRecorder()
@@ -307,9 +304,6 @@ func TestWebBotAuth_DisabledStates_MalformedJWKRedactedWarning_AndCookieCoexiste
 			signer, _ := newWBASigner(t, cfg[0], cfg[1], nil)
 			if signer.Enabled() {
 				t.Fatalf("%s: Enabled() = true", name)
-			}
-			if got := signer.SignatureAgentOrigin(); got != "" {
-				t.Fatalf("%s: SignatureAgentOrigin() = %q, want empty", name, got)
 			}
 			rec := httptest.NewRecorder()
 			signer.ServeSignaturesDirectory(rec, httptest.NewRequest(http.MethodGet, wbaDirectoryURL, nil))

@@ -66,7 +66,7 @@ describe('mockApiRoutes', () => {
         path: '/api/v1/projects',
         once: true,
         status: 429,
-        error: { error: 'slow down', code: 'RATE_LIMITED' },
+        error: { error: 'slow down', code: 'RATE_LIMITED', retryable: true, retry_after_seconds: 60 },
       }),
       okRoute({ method: 'GET', path: '/api/v1/projects', schema: ProjectsListResponseSchema, body: emptyProjects }),
     ]);
@@ -75,7 +75,12 @@ describe('mockApiRoutes', () => {
     const second = await fetch('/api/v1/projects');
 
     expect(first.status).toBe(429);
-    expect(await first.json()).toEqual({ error: 'slow down', code: 'RATE_LIMITED' });
+    expect(await first.json()).toEqual({
+      error: 'slow down',
+      code: 'RATE_LIMITED',
+      retryable: true,
+      retry_after_seconds: 60,
+    });
     expect(second.status).toBe(200);
     expect(await second.json()).toEqual(emptyProjects);
     expect(api.calls('GET', '/api/v1/projects')).toBe(2);

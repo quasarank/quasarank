@@ -87,13 +87,16 @@ func isolateEnv(t *testing.T) string {
 	return dataDir
 }
 
-func TestCLI_RootDescriptionUsesB2BPositioning(t *testing.T) {
+func TestCLI_RootDescriptionUsesWorkbenchPositioning(t *testing.T) {
 	cmd := cli.NewRootCmd(cli.Deps{Version: "dev"})
-	if want := "Quasarank SEO & GEO workbench CLI for B2B SaaS"; cmd.Short != want {
+	if want := "Quasarank local-first SEO & GEO workbench CLI"; cmd.Short != want {
 		t.Fatalf("root Short = %q, want %q", cmd.Short, want)
 	}
-	if strings.Contains(strings.ToLower(cmd.Short), "local seo") {
-		t.Fatalf("root Short = %q, must not read as Local SEO", cmd.Short)
+	lower := strings.ToLower(cmd.Short)
+	for _, banned := range []string{"local seo", "b2b", "saas"} {
+		if strings.Contains(lower, banned) {
+			t.Fatalf("root Short = %q, must not contain %q", cmd.Short, banned)
+		}
 	}
 }
 

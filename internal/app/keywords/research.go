@@ -198,7 +198,7 @@ func NewService(opts ServiceOptions) *Service {
 		locations:         locations,
 		registryProvider:  opts.RegistryProvider,
 		websiteResearcher: normalizeNilWebsiteResearcher(opts.WebsiteResearcher),
-		gscSeeds:          normalizeNilGSCSeedSource(opts.GSCSeeds),
+		gscSeeds:          opts.GSCSeeds,
 		trackerTopics:     normalizeNilTrackerTopicSource(opts.TrackerTopics),
 		now:               nowFn,
 		sleep:             sleepFn,

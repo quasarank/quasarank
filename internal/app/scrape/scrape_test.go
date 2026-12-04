@@ -295,13 +295,11 @@ func TestScraper_OnboardingCapsAndExtraction(t *testing.T) {
 		t.Fatalf("home.Text contains replacement character U+FFFD")
 	}
 
-	// 5. Verify MapLinks clamps at DefaultMapLinksMax (60) and custom WithUserAgent works.
-	t.Run("map_links_60_cap_and_custom_ua_and_malformed_xml_fallback", func(t *testing.T) {
+	// 5. Verify MapLinks clamps at DefaultMapLinksMax (60) and falls back on malformed XML.
+	t.Run("map_links_60_cap_and_malformed_xml_fallback", func(t *testing.T) {
 		t.Parallel()
-		var customUA atomic.Value
 		var bigSrv *httptest.Server
 		bigSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			customUA.Store(r.Header.Get("User-Agent"))
 			if r.URL.Path == "/sitemap.xml" {
 				// Intentionally include an unescaped '&' to exercise fallback <loc> scanner,
 				// plus a same-origin <image:loc> that must be ignored.
@@ -325,7 +323,6 @@ func TestScraper_OnboardingCapsAndExtraction(t *testing.T) {
 		customScraper := scrape.New(
 			netguard.NewTestClientAllowLoopback(netguard.WithMaxBodyBytes(scrape.MaxResponseBytes)),
 			nil,
-			scrape.WithUserAgent("CustomBot/2.0"),
 		)
 		res, err := customScraper.MapLinks(context.Background(), bigSrv.URL, 100)
 		if err != nil {
@@ -341,9 +338,6 @@ func TestScraper_OnboardingCapsAndExtraction(t *testing.T) {
 			if strings.Contains(u, "hero-fallback.jpg") {
 				t.Fatalf("MapLinks fallback scanner leaked foreign-namespace <image:loc> URL %q", u)
 			}
-		}
-		if gotUA, _ := customUA.Load().(string); gotUA != "CustomBot/2.0" {
-			t.Fatalf("custom User-Agent = %q, want %q", gotUA, "CustomBot/2.0")
 		}
 	})
 }

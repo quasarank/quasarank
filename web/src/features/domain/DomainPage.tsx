@@ -326,7 +326,7 @@ function DomainWorkbench({
             <h1 className="text-xl font-semibold text-slate-900">Domain Overview</h1>
           </div>
           <p className="mt-1 text-sm text-slate-600">
-            Analyze B2B SaaS domain organic footprint, scoped ranked keywords, top organic pages,
+            Analyze domain organic footprint, scoped ranked keywords, top organic pages,
             and SERP competitors across Labs markets with local USD budget controls.
           </p>
         </div>

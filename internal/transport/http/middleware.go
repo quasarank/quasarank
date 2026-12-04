@@ -167,7 +167,9 @@ func (a *BootstrapAuth) RequireSession(next http.Handler) http.Handler {
 	})
 }
 
-// RequestLogger logs sanitized HTTP request metadata (never query parameters, tokens, or cookies).
+// RequestLogger logs sanitized HTTP request metadata (never query parameters, tokens, or
+// cookies). The path passes through redactCapabilityPath, so share and embed capability
+// tokens never reach the access log.
 func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +182,7 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			if logger != nil {
 				logger.InfoContext(r.Context(), "http request",
 					slog.String("method", r.Method),
-					slog.String("path", r.URL.Path),
+					slog.String("path", redactedRequestPath(r)),
 					slog.Int("status", rec.status),
 					slog.Int64("duration_ms", time.Since(start).Milliseconds()),
 				)
@@ -250,9 +252,26 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeJSONErrorWithCode(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, map[string]string{
-		"error": msg,
-		"code":  code,
+	writeJSONErrorEnvelope(w, status, code, msg, nil, nil)
+}
+
+// jsonErrorEnvelope is the flat HTTP error envelope. retryable and
+// retry_after_seconds are omitted when absent.
+type jsonErrorEnvelope struct {
+	Error             string `json:"error"`
+	Code              string `json:"code"`
+	Retryable         *bool  `json:"retryable,omitempty"`
+	RetryAfterSeconds *int   `json:"retry_after_seconds,omitempty"`
+}
+
+// writeJSONErrorEnvelope is the single encoder of the flat error envelope
+// {"error","code","retryable"?,"retry_after_seconds"?}.
+func writeJSONErrorEnvelope(w http.ResponseWriter, status int, code, msg string, retryable *bool, retryAfterSeconds *int) {
+	writeJSON(w, status, jsonErrorEnvelope{
+		Error:             msg,
+		Code:              code,
+		Retryable:         retryable,
+		RetryAfterSeconds: retryAfterSeconds,
 	})
 }
 
@@ -269,6 +288,12 @@ func writeDomainError(w http.ResponseWriter, err error) {
 // request bodies. Passing dst == nil accepts an empty body (EOF) or empty JSON object ({})
 // for empty-body POST actions while still rejecting unknown fields or non-object payloads.
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeJSONBodyWithLimit(w, r, dst, maxRequestBodyBytes)
+}
+
+// decodeJSONBodyWithLimit is decodeJSONBody with an explicit body limit in bytes; a body
+// over limit is a 413 PAYLOAD_TOO_LARGE naming the limit in whole MiB.
+func decodeJSONBodyWithLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
 	if r.Body == nil {
 		if dst == nil {
 			return nil
@@ -277,14 +302,14 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 		return io.EOF
 	}
 
-	limited := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	limited := http.MaxBytesReader(w, r.Body, limit)
 	defer limited.Close()
 
 	raw, err := io.ReadAll(limited)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body exceeds 1 MiB limit")
+			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d MiB limit", limit>>20))
 			return err
 		}
 		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
@@ -326,6 +351,33 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 		return errors.New("unexpected trailing JSON content")
 	}
 	return nil
+}
+
+// decodeOptionalJSONBody is decodeJSONBody for actions whose body is optional: an absent
+// or whitespace-only body leaves dst untouched. A non-empty body gets the same 1 MiB
+// limit, object check and DisallowUnknownFields() decoding, and every failure has already
+// been written to w.
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	limited := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	defer limited.Close()
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d MiB limit", int64(maxRequestBodyBytes)>>20))
+			return err
+		}
+		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return decodeJSONBody(w, r, dst)
 }
 
 func parseUUIDParam(w http.ResponseWriter, r *http.Request, param string) (uuid.UUID, bool) {
@@ -400,4 +452,204 @@ func parseOptionalIntQuery(w http.ResponseWriter, r *http.Request, key string) (
 		return 0, false, false
 	}
 	return n, true, true
+}
+
+// redactedSegment replaces a capability token in a logged path.
+const redactedSegment = "[redacted]"
+
+// maxPathDecodeRounds bounds the repeated percent-decoding in redactCapabilityPath.
+const maxPathDecodeRounds = 8
+
+// redactedRequestPath is the only form of a request path that may be logged.
+// It checks the path chi routes on (RawPath, when set) first and then the
+// decoded Path, and returns the redacted form whenever either carries a
+// capability token, so a token can never reach a log through either form.
+func redactedRequestPath(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	if raw := r.URL.RawPath; raw != "" {
+		if red := redactCapabilityPath(raw); red != raw {
+			return red
+		}
+	}
+	return redactCapabilityPath(r.URL.Path)
+}
+
+// redactCapabilityPath hides capability tokens in a path before it is logged:
+// /r/share/<token> becomes /r/share/[redacted], /e/<token> becomes
+// /e/[redacted] and /e/<token>/data becomes /e/[redacted]/data.
+//
+// It fails closed:
+//   - The path is percent-decoded repeatedly (lenient: invalid escapes stay as
+//     they are) until it is stable, and "\" is treated as "/". A path still
+//     changing after maxPathDecodeRounds rounds is logged as /[redacted].
+//   - A capability prefix is an "e" segment, or an "r" segment followed by a
+//     "share" segment, at any depth and in any ASCII case. Empty and "."
+//     segments are skipped. The prefix is checked BEFORE ".." is resolved, so
+//     /e/..%2F<token> is still redacted.
+//   - Everything after the prefix is replaced: the segments before the prefix
+//     are kept, the prefix is written in lower case, and /data is kept only
+//     when the rest is exactly <token>/data.
+//   - If the literal segments carry no prefix, a second pass resolves ".." and
+//     redacts a prefix that only appears after resolution (/r/x/../share/<t>).
+//
+// A path without a capability prefix, including the session-only /r/<reportId>
+// and every /api route, is returned unchanged.
+func redactCapabilityPath(p string) string {
+	norm, stable := normalizeLoggedPath(p)
+	if !stable {
+		return "/" + redactedSegment
+	}
+	segs := strings.Split(norm, "/")
+	if out, ok := redactLiteralSegments(segs); ok {
+		return out
+	}
+	if out, ok := redactResolvedSegments(segs); ok {
+		return out
+	}
+	return p
+}
+
+// normalizeLoggedPath percent-decodes p until it is stable and turns "\" into
+// "/". stable is false when it still changes after maxPathDecodeRounds rounds.
+func normalizeLoggedPath(p string) (string, bool) {
+	cur := strings.ReplaceAll(p, `\`, "/")
+	for range maxPathDecodeRounds {
+		next := strings.ReplaceAll(percentDecodeLenient(cur), `\`, "/")
+		if next == cur {
+			return cur, true
+		}
+		cur = next
+	}
+	return cur, false
+}
+
+// percentDecodeLenient decodes every valid %XX escape and keeps any other "%".
+func percentDecodeLenient(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if hi, lo := unhex(s[i+1]), unhex(s[i+2]); hi >= 0 && lo >= 0 {
+				b.WriteByte(byte(hi<<4 | lo))
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func unhex(c byte) int {
+	switch {
+	case '0' <= c && c <= '9':
+		return int(c - '0')
+	case 'a' <= c && c <= 'f':
+		return int(c-'a') + 10
+	case 'A' <= c && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
+}
+
+func isSkippedSegment(seg string) bool { return seg == "" || seg == "." }
+
+// hasPathContent reports whether any segment is neither empty nor ".".
+func hasPathContent(segs []string) bool {
+	for _, seg := range segs {
+		if !isSkippedSegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// nextContentIndex returns the index of the first non-skipped segment at or
+// after from, or -1.
+func nextContentIndex(segs []string, from int) int {
+	for j := from; j < len(segs); j++ {
+		if !isSkippedSegment(segs[j]) {
+			return j
+		}
+	}
+	return -1
+}
+
+// redactLiteralSegments finds the first capability prefix in the literal
+// segments (".." is not resolved) that is followed by any content.
+func redactLiteralSegments(segs []string) (string, bool) {
+	var prefix []string
+	for i, seg := range segs {
+		if isSkippedSegment(seg) {
+			continue
+		}
+		switch {
+		case strings.EqualFold(seg, "e") && hasPathContent(segs[i+1:]):
+			return capabilityLogPath(prefix, "e", segs[i+1:]), true
+		case strings.EqualFold(seg, "r"):
+			if j := nextContentIndex(segs, i+1); j >= 0 && strings.EqualFold(segs[j], "share") && hasPathContent(segs[j+1:]) {
+				return capabilityLogPath(prefix, "r/share", segs[j+1:]), true
+			}
+		}
+		prefix = append(prefix, seg)
+	}
+	return "", false
+}
+
+// redactResolvedSegments resolves ".." and redacts a capability prefix that
+// only appears after resolution.
+func redactResolvedSegments(segs []string) (string, bool) {
+	var stack []string
+	for i, seg := range segs {
+		switch {
+		case isSkippedSegment(seg):
+			continue
+		case seg == "..":
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			continue
+		}
+		n := len(stack)
+		switch {
+		case n >= 1 && strings.EqualFold(stack[n-1], "e"):
+			return capabilityLogPath(stack[:n-1], "e", segs[i:]), true
+		case n >= 2 && strings.EqualFold(stack[n-2], "r") && strings.EqualFold(stack[n-1], "share"):
+			return capabilityLogPath(stack[:n-2], "r/share", segs[i:]), true
+		}
+		stack = append(stack, seg)
+	}
+	return "", false
+}
+
+// capabilityLogPath writes prefix segments, the lower-case capability prefix
+// and [redacted], plus /data when rest is exactly <token>/data on an embed.
+func capabilityLogPath(prefix []string, kind string, rest []string) string {
+	var b strings.Builder
+	for _, seg := range prefix {
+		b.WriteString("/")
+		b.WriteString(seg)
+	}
+	b.WriteString("/" + kind + "/" + redactedSegment)
+	if kind == "e" && isTokenDataSuffix(rest) {
+		b.WriteString("/data")
+	}
+	return b.String()
+}
+
+// isTokenDataSuffix reports whether the non-skipped segments are exactly a
+// token (not "..") followed by "data".
+func isTokenDataSuffix(rest []string) bool {
+	var content []string
+	for _, seg := range rest {
+		if !isSkippedSegment(seg) {
+			content = append(content, seg)
+		}
+	}
+	return len(content) == 2 && content[0] != ".." && strings.EqualFold(content[1], "data")
 }

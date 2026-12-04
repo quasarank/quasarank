@@ -1,0 +1,16 @@
+{
+  "vendor": "google_search_console",
+  "name": "search-analytics-malformed-200",
+  "provenance": "Search Console API v3 / URL Inspection API v1 reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/webmasters/v3/sites/sc-domain:example.com/searchAnalytics/query",
+    "headers": {"Authorization": "Bearer *", "Content-Type": "application/json", "Accept": "application/json"},
+    "json_fields": ["startDate", "endDate", "dimensions", "type", "rowLimit", "startRow", "dataState"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"rows":[{"keys":["b2b saas seo"],"clicks":-5,"impressions":1200,"ctr":0.035,"position":4.2}],"responseAggregationType":"byProperty"}
+  }
+}

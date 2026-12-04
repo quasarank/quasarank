@@ -6,13 +6,14 @@ import {
   type ReferringDomainsFilter,
   type TopPagesFilter,
 } from '../../lib/api';
+import { escapeCsvCell } from '../../lib/csv';
 
 export const MAX_BACKLINKS_FILTER_CONDITIONS = 8;
 export const DEFAULT_BACKLINKS_SPAM_THRESHOLD = 40;
 
-export const EXACT_URL_QUERY_OR_FRAGMENT_ERROR =
+const EXACT_URL_QUERY_OR_FRAGMENT_ERROR =
   'Remove the query string or fragment (? or #) to look up an exact page';
-export const SUBFOLDER_PATH_REQUIRED_ERROR =
+const SUBFOLDER_PATH_REQUIRED_ERROR =
   'Subfolder scope requires a non-root path (for example, acme.example.com/docs)';
 
 const MAX_TARGET_RUNES = 2048;
@@ -29,7 +30,7 @@ const HOST_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4_PATTERN = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const TLD_PATTERN = /^(?:[a-z]{2,}|xn--[a-z0-9-]{2,})$/;
 
-export interface TargetValidationResult {
+interface TargetValidationResult {
   valid: boolean;
   error: string | null;
 }
@@ -270,37 +271,6 @@ export function countTopPagesFilterConditions(
   return count;
 }
 
-function hasLeadingFormulaPrefix(raw: string): boolean {
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    const ch = raw[i] ?? '';
-    if (code <= 0x20 || code === 0x7f || /\s/.test(ch)) {
-      continue;
-    }
-    return ch === '=' || ch === '+' || ch === '-' || ch === '@';
-  }
-  return false;
-}
-
-function neutralizeCSVFormula(raw: string): string {
-  if (raw.length === 0) {
-    return raw;
-  }
-  if (hasLeadingFormulaPrefix(raw) || raw.startsWith('\t') || raw.startsWith('\r')) {
-    return `'${raw}`;
-  }
-  return raw;
-}
-
-function escapeCSVCell(value: string | number | boolean | null | undefined): string {
-  const raw = value === null || value === undefined ? '' : String(value);
-  const safe = neutralizeCSVFormula(raw);
-  if (/[",\r\n]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
-}
-
 const BACKLINKS_CSV_HEADERS = [
   'domain_from',
   'url_from',
@@ -335,19 +305,23 @@ export function serializeBacklinksCSV(rows: readonly BacklinkRow[]): string {
       row.first_seen,
       row.last_seen,
     ];
-    lines.push(cells.map((cell) => escapeCSVCell(cell)).join(','));
+    lines.push(
+      cells
+        .map((cell) => escapeCsvCell(typeof cell === 'boolean' ? String(cell) : cell))
+        .join(','),
+    );
   }
   return lines.join('\r\n');
 }
 
 const STRICT_INT_PATTERN = /^-?\d+$/;
 
-export interface ParsedIntFieldResult {
+interface ParsedIntFieldResult {
   value: number | undefined;
   error: string | null;
 }
 
-export function validateOptionalIntDraft(
+function validateOptionalIntDraft(
   raw: string,
   label: string,
   min: number,
@@ -374,13 +348,13 @@ export function validateOptionalIntDraft(
   return { value: n, error: null };
 }
 
-export interface ParsedIntRangeResult {
+interface ParsedIntRangeResult {
   min: number | undefined;
   max: number | undefined;
   errors: string[];
 }
 
-export function validateIntRangeDraft(
+function validateIntRangeDraft(
   rawMin: string,
   rawMax: string,
   minLabel: string,
@@ -444,7 +418,7 @@ export interface TopPagesFilterDraft {
   maxRank: string;
 }
 
-export interface ValidatedFilterDraft<T> {
+interface ValidatedFilterDraft<T> {
   filters: T;
   errors: string[];
   valid: boolean;
@@ -608,10 +582,6 @@ export function validateTopPagesFilterDraft(
     errors,
     valid: errors.length === 0,
   };
-}
-
-export function parseOptionalInt(raw: string, min: number, max?: number): number | undefined {
-  return validateOptionalIntDraft(raw, 'Value', min, max).value;
 }
 
 export function formatBacklinksNumber(value: number | null | undefined): string {

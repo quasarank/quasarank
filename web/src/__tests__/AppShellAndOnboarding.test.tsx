@@ -21,6 +21,13 @@ import {
   WebsiteSetupResponseSchema,
   type Project,
 } from '../lib/api';
+import { DashboardResponseSchema } from '../features/dashboard/api';
+import { EmbedsListResponseSchema } from '../features/embeds/api';
+import {
+  ReportDetailResponseSchema,
+  ReportsListResponseSchema,
+  TemplatesListResponseSchema,
+} from '../features/reports/api';
 import { MARKET_OPTIONS, getDefaultLanguageForLocation } from '../lib/markets';
 import { truncateRunesAtWordBoundary } from '../lib/wordBoundary';
 import { errorRoute, mockApiRoutes, okRoute, type ApiRoute } from '../test/api-fixtures';
@@ -141,6 +148,8 @@ const archivedProject: Project = {
   updated_at: '2026-11-23T09:00:00Z',
 };
 
+const reportRouteId = '55555555-5555-4555-8555-555555555555';
+
 const sampleHealth = {
   status: 'ok',
   service: 'quasarank',
@@ -171,12 +180,13 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     vi.restoreAllMocks();
   });
 
-  it('pins the browser title in index.html to Quasarank Lite — SEO & GEO for B2B SaaS', () => {
+  it('pins the browser title in index.html to Quasarank Lite — Open-Source SEO & GEO Workbench', () => {
     const html = readFileSync(resolve(import.meta.dirname, '../../index.html'), 'utf8');
     const match = /<title>([^<]*)<\/title>/.exec(html);
-    expect(match?.[1]).toBe('Quasarank Lite — SEO &amp; GEO for B2B SaaS');
+    expect(match?.[1]).toBe('Quasarank Lite — Open-Source SEO &amp; GEO Workbench');
     const parsed = new DOMParser().parseFromString(html, 'text/html');
-    expect(parsed.title).toBe('Quasarank Lite — SEO & GEO for B2B SaaS');
+    expect(parsed.title).toBe('Quasarank Lite — Open-Source SEO & GEO Workbench');
+    expect(parsed.title.length).toBeLessThanOrEqual(60);
   });
 
   it('exports markets metadata with US default and language resolution', () => {
@@ -271,18 +281,225 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     const nav = screen.getByRole('navigation', { name: /workspace navigation/i });
     const navLinks = within(nav).getAllByRole('link');
     expect(navLinks.map((link) => link.textContent?.trim())).toEqual([
+      'Dashboard',
       'Project Context',
       'Keywords',
       'Domain Overview',
       'Site Audit',
       'Backlinks',
       'AI Visibility',
+      'Search Performance',
+      'Rank Tracking',
+      'Integrations',
+      'Reports',
+      'Embeds',
       'Jobs & Schedules',
       'Projects',
       'System Status',
     ]);
     expect(within(nav).queryByRole('link', { name: /settings/i })).toBeNull();
     expect(navLinks.map((link) => link.getAttribute('href'))).not.toContain('/settings');
+    expect(within(nav).getByRole('link', { name: 'Dashboard' })).toHaveAttribute(
+      'href',
+      `/projects/${acmeProject.id}/dashboard`,
+    );
+    expect(within(nav).getByRole('link', { name: 'Reports' })).toHaveAttribute(
+      'href',
+      `/projects/${acmeProject.id}/reports`,
+    );
+    expect(within(nav).getByRole('link', { name: 'Embeds' })).toHaveAttribute(
+      'href',
+      `/projects/${acmeProject.id}/embeds`,
+    );
+  });
+
+  it('keeps every existing route mounted alongside the dashboard, reports and embeds routes', async () => {
+    // Any route the router does not know falls through to WorkspaceRedirect,
+    // which would land on Project Context; each route must show its own page.
+    const cases: Array<{ path: string; heading: RegExp }> = [
+      { path: '/onboarding', heading: /set up your project/i },
+      { path: '/projects', heading: /^projects$/i },
+      { path: `/projects/${acmeProject.id}/context`, heading: /^project context$/i },
+      { path: `/projects/${acmeProject.id}/keywords`, heading: /^keywords$/i },
+      { path: `/projects/${acmeProject.id}/domain`, heading: /^domain overview$/i },
+      { path: `/projects/${acmeProject.id}/audits`, heading: /^site audit$/i },
+      { path: `/projects/${acmeProject.id}/backlinks`, heading: /backlinks intelligence/i },
+      { path: `/projects/${acmeProject.id}/ai-visibility`, heading: /^ai visibility$/i },
+      { path: `/projects/${acmeProject.id}/search-performance`, heading: /^search performance$/i },
+      { path: `/projects/${acmeProject.id}/integrations`, heading: /^integrations$/i },
+      { path: `/projects/${acmeProject.id}/rank-tracking`, heading: /rank tracking/i },
+      { path: '/jobs', heading: /jobs & schedules/i },
+      { path: '/status', heading: /quasarank/i },
+      { path: `/projects/${acmeProject.id}/dashboard`, heading: /^dashboard$/i },
+      { path: `/projects/${acmeProject.id}/reports`, heading: /^reports$/i },
+      { path: `/projects/${acmeProject.id}/reports/${reportRouteId}`, heading: /^reports$/i },
+      { path: `/projects/${acmeProject.id}/embeds`, heading: /^embeds$/i },
+    ];
+
+    // A permissive stub: every page renders its heading before (or without) its data.
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/session') {
+        return jsonResponse({ authenticated: true });
+      }
+      if (url === '/api/v1/health') {
+        return jsonResponse(sampleHealth);
+      }
+      if (url === '/api/v1/projects') {
+        return jsonResponse({ projects: [acmeProject] });
+      }
+      if (url.startsWith('/api/v1/jobs')) {
+        return jsonResponse({ jobs: [], total: 0 });
+      }
+      return jsonResponse({ error: 'not found', code: 'NOT_FOUND' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (const { path, heading } of cases) {
+      const view = render(<App initialEntries={[path]} />);
+      expect(
+        await screen.findByRole('heading', { level: 1, name: heading }, { timeout: 3000 }),
+        path,
+      ).toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it('preserves /dashboard, /reports and /embeds when switching projects', async () => {
+    const dashboardFor = (project: Project) =>
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${project.id}/dashboard`,
+        schema: DashboardResponseSchema,
+        body: {
+          project: {
+            id: project.id,
+            name: project.name,
+            brand_name: project.brand_name,
+            domain: project.domain,
+            default_country: project.default_country,
+            location_code: project.location_code,
+            default_language: project.default_language,
+          },
+          cards: {
+            audit: { status: 'not_configured', stale: false, refresh_in_progress: false, data: null },
+            search: { status: 'not_configured', stale: false, refresh_in_progress: false, data: null },
+            rank: { status: 'not_configured', stale: false, refresh_in_progress: false, data: null },
+            ai_vis: { status: 'not_configured', stale: false, refresh_in_progress: false, data: null },
+          },
+          generated_at: '2026-12-01T10:00:00Z',
+        },
+      });
+    const reportsFor = (project: Project) =>
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${project.id}/reports`,
+        schema: ReportsListResponseSchema,
+        body: { reports: [], total_count: 0, remaining: 10000 },
+      });
+    const templatesFor = (project: Project) =>
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${project.id}/templates`,
+        schema: TemplatesListResponseSchema,
+        body: { templates: [], remaining: 10 },
+      });
+    const embedsFor = (project: Project) =>
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${project.id}/embeds`,
+        schema: EmbedsListResponseSchema,
+        body: { embeds: [] },
+      });
+    const api = mockApiRoutes([
+      okRoute({
+        method: 'GET',
+        path: '/api/v1/session',
+        schema: SessionResponseSchema,
+        body: { authenticated: true },
+      }),
+      okRoute({
+        method: 'GET',
+        path: '/api/v1/projects',
+        schema: ProjectsListResponseSchema,
+        body: { projects: [acmeProject, betaProject] },
+      }),
+      okRoute({
+        method: 'GET',
+        path: '/api/v1/jobs',
+        schema: JobsListResponseSchema,
+        body: { jobs: [], total: 0 },
+      }),
+      dashboardFor(acmeProject),
+      dashboardFor(betaProject),
+      reportsFor(acmeProject),
+      reportsFor(betaProject),
+      templatesFor(acmeProject),
+      templatesFor(betaProject),
+      embedsFor(acmeProject),
+      embedsFor(betaProject),
+      okRoute({
+        method: 'GET',
+        path: `/api/v1/projects/${acmeProject.id}/reports/${reportRouteId}`,
+        schema: ReportDetailResponseSchema,
+        body: {
+          report: {
+            id: reportRouteId,
+            project_id: acmeProject.id,
+            title: 'Acme audit',
+            description: '',
+            size_bytes: 2048,
+            skill: null,
+            template_id: null,
+            created_by: 'agent',
+            shared: false,
+            shared_at: null,
+            created_at: '2026-12-01T10:00:00Z',
+            updated_at: '2026-12-01T10:00:00Z',
+          },
+        },
+      }),
+    ]);
+    const user = userEvent.setup();
+
+    async function switchTo(project: Project) {
+      const switcher = screen.getByTestId('project-switcher');
+      await waitFor(() => {
+        expect(switcher).toHaveValue(acmeProject.id);
+      });
+      await user.selectOptions(switcher, project.id);
+    }
+
+    const dashboardView = render(<App initialEntries={[`/projects/${acmeProject.id}/dashboard`]} />);
+    expect(await screen.findByTestId('dashboard-page')).toHaveAttribute('data-project-id', acmeProject.id);
+    await switchTo(betaProject);
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-page')).toHaveAttribute('data-project-id', betaProject.id);
+    });
+    dashboardView.unmount();
+    localStorage.clear();
+
+    const reportView = render(
+      <App initialEntries={[`/projects/${acmeProject.id}/reports/${reportRouteId}`]} />,
+    );
+    expect(await screen.findByTitle('Acme audit')).toHaveAttribute('src', `/r/${reportRouteId}`);
+    await switchTo(betaProject);
+    await waitFor(() => {
+      expect(screen.getByTestId('reports-page')).toHaveAttribute('data-project-id', betaProject.id);
+    });
+    // The report id belongs to the old project, so the switch lands on the list.
+    expect(screen.getByTestId('reports-page')).not.toHaveAttribute('data-report-id');
+    expect(screen.queryByTitle('Acme audit')).toBeNull();
+    reportView.unmount();
+    localStorage.clear();
+
+    render(<App initialEntries={[`/projects/${acmeProject.id}/embeds`]} />);
+    expect(await screen.findByTestId('embeds-page')).toHaveAttribute('data-project-id', acmeProject.id);
+    await switchTo(betaProject);
+    await waitFor(() => {
+      expect(screen.getByTestId('embeds-page')).toHaveAttribute('data-project-id', betaProject.id);
+    });
+    api.assertPositiveCallBudget();
   });
 
   it('preserves /backlinks sub-route when switching projects via AppShell project switcher', async () => {
@@ -464,7 +681,7 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
 
     const switcher = await screen.findByTestId('project-switcher');
     expect(screen.getByText('Quasarank Lite')).toBeInTheDocument();
-    expect(screen.getByText('SEO & GEO for B2B SaaS')).toBeInTheDocument();
+    expect(screen.getByText('SEO & GEO Workbench')).toBeInTheDocument();
     expect(screen.queryByText(/^Quasarank$/)).toBeNull();
     const legacyBrandRe = new RegExp('Open' + 'SEO|Open' + 'Quasar', 'i');
     expect(legacyBrandRe.test('open' + 'seo')).toBe(true);
@@ -642,7 +859,7 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     const nameInput = await screen.findByLabelText(/project name/i);
     expect(
       screen.getByText(
-        'Configure your B2B SaaS site identity and target market, preview up to 5 pages locally, and initialize your B2B SaaS SEO & GEO Project Context.',
+        'Configure your site identity and target market, preview up to 5 pages locally, and initialize your SEO & GEO Project Context.',
       ),
     ).toBeInTheDocument();
     await user.clear(nameInput);
@@ -679,7 +896,7 @@ describe('AppShell, WorkspaceRedirect, OnboardingWizardPage, and ProjectsPage', 
     const overviewInput = await screen.findByLabelText(/business overview/i);
     expect(overviewInput).toHaveAttribute(
       'placeholder',
-      'Summarize your B2B product, target buyers, positioning, and SEO/GEO priorities...',
+      'Summarize your products or services, target buyers, positioning, and SEO/GEO priorities...',
     );
     await user.clear(overviewInput);
     await user.type(overviewInput, 'Acme helps teams automate workflows.');

@@ -38,7 +38,7 @@ import { isSafeHttpUrl } from './AnswerEvidenceDrawer';
 const MAX_RESEARCH_KEYWORDS = 100;
 const MAX_KEYWORD_LENGTH = 100;
 
-export const PROMPT_RESEARCH_VOLUME_DISCLOSURE =
+const PROMPT_RESEARCH_VOLUME_DISCLOSURE =
   "Questions are ordered by relative demand and filtered against your project's Business Overview; raw AI search volume is not displayed because providers estimate it from Google search data.";
 
 function formatApiError(err: unknown, fallback: string): string {
@@ -61,7 +61,7 @@ function formatUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-export interface PromptResearchTabProps {
+interface PromptResearchTabProps {
   projectId: string;
   isAuthenticated: boolean;
   activeKeyword?: string;
@@ -570,7 +570,7 @@ export function PromptResearchTab({
                 setKeywordError(null);
               }
             }}
-            placeholder="Add research keyword (e.g. b2b crm, kubernetes security)..."
+            placeholder="Add research keyword (e.g. crm software, kubernetes security)..."
             className="min-w-[240px] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
           />
           <button
@@ -828,7 +828,7 @@ export function PromptResearchTab({
                     setResearchError(null);
                   }
                 }}
-                placeholder="Enter a B2B SaaS topic (e.g. cloud security posture management)..."
+                placeholder="Enter a topic (e.g. cloud security posture management)..."
                 className="min-w-[260px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
               />
               <button

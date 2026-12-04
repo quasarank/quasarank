@@ -1,0 +1,29 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "goto-url-converter-500",
+  "provenance": "DataForSEO v3 reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/appendix/goto_url_converter",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": ["0.goto_urls.0"]
+  },
+  "response": {
+    "status": 500,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "status_code": 50000,
+      "status_message": "Internal Error.",
+      "cost": 0,
+      "tasks_count": 0,
+      "tasks_error": 0,
+      "tasks": []
+    }
+  }
+}

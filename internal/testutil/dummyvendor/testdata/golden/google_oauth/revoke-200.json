@@ -1,0 +1,15 @@
+{
+  "vendor": "google_oauth",
+  "name": "revoke-200",
+  "provenance": "Google OAuth 2.0 token/userinfo/revoke reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/revoke",
+    "headers": {"Content-Type": "application/x-www-form-urlencoded"}
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {}
+  }
+}

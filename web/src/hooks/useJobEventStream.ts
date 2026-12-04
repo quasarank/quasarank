@@ -1,6 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import {
+  RankRunStateSchema,
+  rankQueryKeys,
+  RANK_TERMINAL_PHASES,
   subscribeEvents,
   type AIVisProgressEvent,
   type AIVisTrackerState,
@@ -12,10 +15,12 @@ import {
   type JobEventPayload,
   type JobsListResponse,
   type ListAuditsResponse,
+  type RankLatestResults,
+  type RankProgressEvent,
   type SseConnectionStatus,
 } from '../lib/api';
 
-export interface JobEventStreamState {
+interface JobEventStreamState {
   sseStatus: SseConnectionStatus;
   heartbeatCount: number;
 }
@@ -272,6 +277,45 @@ export function useJobEventStream(enabled: boolean): JobEventStreamState {
       }
     };
 
+    const handleRankProgress = (payload: RankProgressEvent) => {
+      const projectId = payload.project_id;
+      const configId = payload.config_id;
+      const isTerminal = RANK_TERMINAL_PHASES.includes(payload.phase);
+      const terminalStatus = isTerminal ? RankRunStateSchema.safeParse(payload.phase) : null;
+
+      queryClient.setQueryData<RankProgressEvent>(
+        rankQueryKeys.liveProgress(projectId, configId),
+        payload,
+      );
+
+      queryClient.setQueriesData<RankLatestResults>(
+        { queryKey: rankQueryKeys.resultsAll(projectId, configId) },
+        (current) => {
+          if (!current || !current.run || current.run.id !== payload.run_id) {
+            return current;
+          }
+          return {
+            ...current,
+            run: {
+              ...current.run,
+              status: terminalStatus?.success
+                ? terminalStatus.data
+                : current.run.status === 'pending'
+                  ? 'running'
+                  : current.run.status,
+              keywords_checked: payload.keywords_checked,
+              keywords_total: payload.keywords_total,
+            },
+          };
+        },
+      );
+
+      void queryClient.invalidateQueries({ queryKey: rankQueryKeys.config(projectId, configId) });
+      if (isTerminal) {
+        void queryClient.invalidateQueries({ queryKey: rankQueryKeys.configs(projectId) });
+      }
+    };
+
     return subscribeEvents(
       (nextStatus) => {
         setSseStatus(nextStatus);
@@ -289,6 +333,7 @@ export function useJobEventStream(enabled: boolean): JobEventStreamState {
         onJobEvent: handleJobEvent,
         onAuditProgress: handleAuditProgress,
         onAIVisProgress: handleAIVisProgress,
+        onRankProgress: handleRankProgress,
       },
     );
   }, [enabled, queryClient]);

@@ -1073,6 +1073,55 @@ func upsertKeywordMetricsTxPG(ctx context.Context, tx pgx.Tx, projectID uuid.UUI
 	return totalAffected, nil
 }
 
+// GetCachedKeywordMetrics reads stored national keyword_metrics in 500-key chunks, keyed by
+// keywords.NormalizeKeyword. It never calls a vendor; misses are absent from the non-nil result map.
+func (r *KeywordsRepository) GetCachedKeywordMetrics(ctx context.Context, projectID uuid.UUID, locationCode int, languageCode string, kws []string) (map[string]keywords.CachedKeywordMetric, error) {
+	if projectID == uuid.Nil {
+		return nil, fmt.Errorf("%w: project_id is required", domain.ErrValidation)
+	}
+	out := make(map[string]keywords.CachedKeywordMetric)
+	keys := keywords.CachedMetricLookupKeys(kws)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	lang := strings.TrimSpace(domain.SanitizeNUL(languageCode))
+
+	for start := 0; start < len(keys); start += pgKeywordsWriteChunkSize {
+		end := min(start+pgKeywordsWriteChunkSize, len(keys))
+		if err := r.scanCachedKeywordMetricsPG(ctx, projectID, locationCode, lang, keys[start:end], out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (r *KeywordsRepository) scanCachedKeywordMetricsPG(ctx context.Context, projectID uuid.UUID, locationCode int, lang string, chunk []string, out map[string]keywords.CachedKeywordMetric) error {
+	rows, err := r.pool.Query(ctx, `
+		SELECT keyword, search_volume, keyword_difficulty, cpc, fetched_at
+		FROM public.keyword_metrics
+		WHERE project_id = $1 AND location_code = $2 AND language_code = $3 AND keyword = ANY($4::text[])
+	`, projectID, locationCode, lang, chunk)
+	if err != nil {
+		return fmt.Errorf("keywords: query cached metrics: %w", mapKeywordsPGError(err, ""))
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			kw string
+			m  keywords.CachedKeywordMetric
+		)
+		if err := rows.Scan(&kw, &m.SearchVolume, &m.KeywordDifficulty, &m.CPC, &m.FetchedAt); err != nil {
+			return fmt.Errorf("keywords: scan cached metric: %w", mapKeywordsPGError(err, ""))
+		}
+		m.FetchedAt = m.FetchedAt.UTC()
+		out[kw] = m
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("keywords: iterate cached metrics: %w", mapKeywordsPGError(err, ""))
+	}
+	return nil
+}
+
 // ListTags returns all tags for an active project with their assigned saved keyword counts.
 func (r *KeywordsRepository) ListTags(ctx context.Context, projectID uuid.UUID) ([]keywords.SavedKeywordTagSummary, error) {
 	if err := verifyActiveProjectPG(ctx, r.pool, projectID); err != nil {

@@ -64,7 +64,7 @@ var (
 		ProductBacklinks:      4,
 		ProductAIOptimization: 4,
 		ProductLighthouse:     2,
-		ProductFreeAux:        8,
+		ProductFreeAux:        32,
 	}
 )
 
@@ -1175,7 +1175,7 @@ func (c *DataForSEOClient) handleMultiTaskResponse(
 }
 
 // doFree executes a budget-bypassing free auxiliary channel call on the isolated ProductFreeAux
-// semaphore (8 slots) and records a best-effort zero-cost audit entry in spend_ledger.
+// semaphore (32 slots) and records a best-effort zero-cost audit entry in spend_ledger.
 func (c *DataForSEOClient) doFree(
 	ctx context.Context,
 	path, method string,

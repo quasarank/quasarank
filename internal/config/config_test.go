@@ -683,11 +683,8 @@ func TestLookupEnv_RequiresQuasarankPrefixAndIgnoresLegacyLab(t *testing.T) {
 	if val, set := config.LookupDotEnv(nil, "QUASARANK_API_KEY"); val != "" || set {
 		t.Fatalf("LookupDotEnv(nil) = (%q, %v), want (\"\", false)", val, set)
 	}
-	if val := config.LookupEnvInMap(nil, "QUASARANK_API_KEY"); val != "" {
-		t.Fatalf("LookupEnvInMap(nil) = %q, want empty", val)
-	}
 
-	// Legacy LAB_API_KEY alone is ignored across all four helpers.
+	// Legacy LAB_API_KEY alone is ignored across all three helpers.
 	t.Setenv("LAB_API_KEY", "legacy-val")
 	if val := config.LookupEnv("QUASARANK_API_KEY"); val != "" {
 		t.Fatalf("LookupEnv with only LAB_API_KEY = %q, want empty", val)
@@ -698,9 +695,6 @@ func TestLookupEnv_RequiresQuasarankPrefixAndIgnoresLegacyLab(t *testing.T) {
 	labOnlyMap := map[string]string{"LAB_API_KEY": "legacy-map-val"}
 	if val, set := config.LookupDotEnv(labOnlyMap, "QUASARANK_API_KEY"); val != "" || set {
 		t.Fatalf("LookupDotEnv with only LAB_API_KEY = (%q, %v), want (\"\", false)", val, set)
-	}
-	if val := config.LookupEnvInMap(labOnlyMap, "QUASARANK_API_KEY"); val != "" {
-		t.Fatalf("LookupEnvInMap with only LAB_API_KEY = %q, want empty", val)
 	}
 
 	// Set-but-empty QUASARANK_API_KEY is distinguishable from unset in LookupProcessEnv and LookupDotEnv.
@@ -715,9 +709,6 @@ func TestLookupEnv_RequiresQuasarankPrefixAndIgnoresLegacyLab(t *testing.T) {
 	if val, set := config.LookupDotEnv(emptyMap, "QUASARANK_API_KEY"); val != "" || !set {
 		t.Fatalf("LookupDotEnv(empty) = (%q, %v), want (\"\", true)", val, set)
 	}
-	if val := config.LookupEnvInMap(emptyMap, "QUASARANK_API_KEY"); val != "" {
-		t.Fatalf("LookupEnvInMap(empty) = %q, want empty", val)
-	}
 
 	// Non-empty QUASARANK_API_KEY resolves cleanly.
 	t.Setenv("QUASARANK_API_KEY", "pub-val")
@@ -731,11 +722,8 @@ func TestLookupEnv_RequiresQuasarankPrefixAndIgnoresLegacyLab(t *testing.T) {
 	if val, set := config.LookupDotEnv(pubMap, "QUASARANK_API_KEY"); val != "map-pub" || !set {
 		t.Fatalf("LookupDotEnv(set) = (%q, %v), want (\"map-pub\", true)", val, set)
 	}
-	if val := config.LookupEnvInMap(pubMap, "QUASARANK_API_KEY"); val != "map-pub" {
-		t.Fatalf("LookupEnvInMap(set) = %q, want map-pub", val)
-	}
 
-	// All four lookup functions panic when called without the QUASARANK_ prefix.
+	// All three lookup functions panic when called without the QUASARANK_ prefix.
 	assertPanics := func(t *testing.T, label string, fn func()) {
 		t.Helper()
 		defer func() {
@@ -749,7 +737,6 @@ func TestLookupEnv_RequiresQuasarankPrefixAndIgnoresLegacyLab(t *testing.T) {
 		assertPanics(t, "LookupEnv("+badKey+")", func() { _ = config.LookupEnv(badKey) })
 		assertPanics(t, "LookupProcessEnv("+badKey+")", func() { _, _ = config.LookupProcessEnv(badKey) })
 		assertPanics(t, "LookupDotEnv("+badKey+")", func() { _, _ = config.LookupDotEnv(pubMap, badKey) })
-		assertPanics(t, "LookupEnvInMap("+badKey+")", func() { _ = config.LookupEnvInMap(pubMap, badKey) })
 	}
 }
 
@@ -1118,29 +1105,30 @@ func TestSecretCrypto_AESGCMRoundTripAndTamperReject(t *testing.T) {
 	}
 
 	const plaintext = "sk-" + "secret-value"
+	aad := []byte(config.CrawlerAccessAAD)
 
-	enc1, err := config.EncryptSecret(key, plaintext)
+	enc1, err := config.EncryptSecretWithAAD(key, plaintext, aad)
 	if err != nil {
-		t.Fatalf("EncryptSecret #1 failed: %v", err)
+		t.Fatalf("EncryptSecretWithAAD #1 failed: %v", err)
 	}
 	if !strings.HasPrefix(enc1, "enc:v1:") {
 		t.Fatalf("encoded secret %q missing prefix %q", enc1, "enc:v1:")
 	}
 
-	enc2, err := config.EncryptSecret(key, plaintext)
+	enc2, err := config.EncryptSecretWithAAD(key, plaintext, aad)
 	if err != nil {
-		t.Fatalf("EncryptSecret #2 failed: %v", err)
+		t.Fatalf("EncryptSecretWithAAD #2 failed: %v", err)
 	}
 	if enc1 == enc2 {
 		t.Fatalf("two encryptions of same plaintext produced identical output; expected fresh random nonce")
 	}
 
-	got, err := config.DecryptSecret(key, enc1)
+	got, err := config.DecryptSecretWithAAD(key, enc1, aad)
 	if err != nil {
-		t.Fatalf("DecryptSecret failed: %v", err)
+		t.Fatalf("DecryptSecretWithAAD failed: %v", err)
 	}
 	if got != plaintext {
-		t.Fatalf("DecryptSecret = %q, want %q", got, plaintext)
+		t.Fatalf("DecryptSecretWithAAD = %q, want %q", got, plaintext)
 	}
 
 	// Flip one byte in the ciphertext payload and verify authentication failure.
@@ -1151,15 +1139,15 @@ func TestSecretCrypto_AESGCMRoundTripAndTamperReject(t *testing.T) {
 	raw[len(raw)-1] ^= 0x01
 	tampered := "enc:v1:" + base64.StdEncoding.EncodeToString(raw)
 
-	if _, err := config.DecryptSecret(key, tampered); err == nil {
-		t.Fatalf("expected DecryptSecret to reject tampered ciphertext, got nil error")
+	if _, err := config.DecryptSecretWithAAD(key, tampered, aad); err == nil {
+		t.Fatalf("expected DecryptSecretWithAAD to reject tampered ciphertext, got nil error")
 	}
 
-	if _, err := config.EncryptSecret([]byte("too-short"), plaintext); err == nil {
-		t.Fatalf("expected EncryptSecret to reject short key")
+	if _, err := config.EncryptSecretWithAAD([]byte("too-short"), plaintext, aad); err == nil {
+		t.Fatalf("expected EncryptSecretWithAAD to reject short key")
 	}
-	if _, err := config.DecryptSecret(key, "plain-not-prefixed"); err == nil {
-		t.Fatalf("expected DecryptSecret to reject missing enc:v1: prefix")
+	if _, err := config.DecryptSecretWithAAD(key, "plain-not-prefixed", aad); err == nil {
+		t.Fatalf("expected DecryptSecretWithAAD to reject missing enc:v1: prefix")
 	}
 }
 
@@ -1380,17 +1368,17 @@ func TestLoad_ExternalAndBudgetDotEnvAndSafeSummaryRedaction(t *testing.T) {
 	}
 }
 
-func TestDefaultCapabilities_ReturnsIsolatedCopy(t *testing.T) {
-	caps := config.DefaultCapabilities()
+func TestDefaultConfigCapabilities_ReturnsIsolatedCopy(t *testing.T) {
+	caps := config.DefaultConfig().APISwap.Capabilities
 	if len(caps) != 6 {
-		t.Fatalf("len(DefaultCapabilities()) = %d, want 6", len(caps))
+		t.Fatalf("len(DefaultConfig().APISwap.Capabilities) = %d, want 6", len(caps))
 	}
 	if caps["data.js_renderer"].Mode != config.ModeLocal {
 		t.Errorf("data.js_renderer default mode = %q, want %q", caps["data.js_renderer"].Mode, config.ModeLocal)
 	}
 	caps["data.js_renderer"] = config.CapabilitySlotConfig{Mode: config.ModeRemoteAPI}
-	if got := config.DefaultCapabilities()["data.js_renderer"].Mode; got != config.ModeLocal {
-		t.Errorf("DefaultCapabilities returned aliased map; got %q, want %q", got, config.ModeLocal)
+	if got := config.DefaultConfig().APISwap.Capabilities["data.js_renderer"].Mode; got != config.ModeLocal {
+		t.Errorf("DefaultConfig returned an aliased capabilities map; got %q, want %q", got, config.ModeLocal)
 	}
 }
 
@@ -1433,23 +1421,20 @@ func TestEncryptDecryptSecretWithAAD_DomainSeparation(t *testing.T) {
 		t.Fatalf("DecryptSecretWithAAD(crawler AAD) = (%q, %v), want (secret, nil)", got, err)
 	}
 
-	// Legacy nil-AAD ciphertext from EncryptSecret stays readable with an explicit nil AAD.
-	ctNil, err := config.EncryptSecret(key, "s")
+	// Legacy nil-AAD ciphertext stays readable with an explicit nil AAD.
+	ctNil, err := config.EncryptSecretWithAAD(key, "s", nil)
 	if err != nil {
-		t.Fatalf("EncryptSecret failed: %v", err)
+		t.Fatalf("EncryptSecretWithAAD(nil AAD) failed: %v", err)
 	}
 	if got, err := config.DecryptSecretWithAAD(key, ctNil, nil); err != nil || got != "s" {
 		t.Fatalf("DecryptSecretWithAAD(nil AAD) = (%q, %v), want (s, nil)", got, err)
-	}
-	if got, err := config.DecryptSecret(key, ctNil); err != nil || got != "s" {
-		t.Fatalf("DecryptSecret(legacy) = (%q, %v), want (s, nil)", got, err)
 	}
 
 	// Cross-domain transplant fails AES-GCM tag authentication in both directions.
 	if _, err := config.DecryptSecretWithAAD(key, ctNil, crawlerAAD); err == nil {
 		t.Fatalf("expected nil-AAD ciphertext to fail authentication under CrawlerAccessAAD")
 	}
-	if _, err := config.DecryptSecret(key, ctAAD); err == nil {
+	if _, err := config.DecryptSecretWithAAD(key, ctAAD, nil); err == nil {
 		t.Fatalf("expected CrawlerAccessAAD ciphertext to fail authentication under nil AAD")
 	}
 	if _, err := config.DecryptSecretWithAAD(key, ctAAD, []byte("quasarank:other:v1")); err == nil {

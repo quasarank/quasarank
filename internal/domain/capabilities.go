@@ -107,18 +107,40 @@ type AuditExtAnalyzer interface {
 // --- 2. search.opportunity_scorer ---
 
 // OpportunityCandidate carries aligned search telemetry inputs for one candidate page or query.
+//
+// The GA4 metric pointers stay nil when a metric is data-restricted, so a restricted
+// value never coerces to 0. Every field after Sessions is an omitempty extension that
+// keeps the v1 wire shape unchanged when unset.
 type OpportunityCandidate struct {
-	URL         string  `json:"url"`
-	Query       string  `json:"query,omitempty"`
-	Impressions int64   `json:"impressions,omitempty"`
-	Clicks      int64   `json:"clicks,omitempty"`
-	Position    float64 `json:"position,omitempty"`
-	Sessions    int64   `json:"sessions,omitempty"`
+	URL                 string   `json:"url"`
+	Query               string   `json:"query,omitempty"`
+	Impressions         int64    `json:"impressions,omitempty"`
+	Clicks              int64    `json:"clicks,omitempty"`
+	Position            float64  `json:"position,omitempty"`
+	Sessions            int64    `json:"sessions,omitempty"`
+	NormalizedPage      string   `json:"normalized_page,omitempty"`
+	CTR                 float64  `json:"ctr,omitempty"`
+	GA4Joined           bool     `json:"ga4_joined,omitempty"`
+	ActiveUsers         *int64   `json:"active_users,omitempty"`
+	EngagedSessions     *int64   `json:"engaged_sessions,omitempty"`
+	EngagementRate      *float64 `json:"engagement_rate,omitempty"`
+	KeyEvents           *float64 `json:"key_events,omitempty"`
+	SessionKeyEventRate *float64 `json:"session_key_event_rate,omitempty"`
+	RestrictedMetrics   []string `json:"restricted_metrics,omitempty"`
 }
 
 // OpportunityScorePayload carries candidate inputs for opportunity scoring.
 type OpportunityScorePayload struct {
-	Candidates []OpportunityCandidate `json:"candidates"`
+	Candidates   []OpportunityCandidate `json:"candidates"`
+	GA4Connected *bool                  `json:"ga4_connected,omitempty"`
+	Limit        int                    `json:"limit,omitempty"`
+}
+
+// OpportunityScoreComponents carries the rounded percentile components behind one score.
+type OpportunityScoreComponents struct {
+	Demand        float64 `json:"demand"`
+	BusinessValue float64 `json:"business_value"`
+	Reachability  float64 `json:"reachability"`
 }
 
 // OpportunityScoreRequest is the typed request for OpportunityScorer.
@@ -132,11 +154,26 @@ type OpportunityScoredItem struct {
 	URL    string  `json:"url"`
 	Score  float64 `json:"score"`
 	Action string  `json:"action,omitempty"`
+	// Scored is tri-state: nil defaults to true so v1 remote_api scorers omitting "scored"
+	// remain scored; explicit false marks trailing unmatched gsc_only rows in Mode A.
+	Scored          *bool                       `json:"scored,omitempty"`
+	JoinStatus      string                      `json:"join_status,omitempty"`
+	ScoreComponents *OpportunityScoreComponents `json:"score_components,omitempty"`
+	NormalizedPage  string                      `json:"normalized_page,omitempty"`
+	Impressions     int64                       `json:"impressions,omitempty"`
+	Clicks          int64                       `json:"clicks,omitempty"`
+	CTR             float64                     `json:"ctr,omitempty"`
+	Position        float64                     `json:"position,omitempty"`
 }
 
 // OpportunityScoreResult contains scored opportunity candidates.
 type OpportunityScoreResult struct {
-	Items []OpportunityScoredItem `json:"items,omitempty"`
+	Items               []OpportunityScoredItem `json:"items,omitempty"`
+	Formula             string                  `json:"formula,omitempty"`
+	BusinessValueMetric string                  `json:"business_value_metric,omitempty"`
+	EngagementFallback  bool                    `json:"engagement_fallback,omitempty"`
+	GA4Connected        *bool                   `json:"ga4_connected,omitempty"`
+	Warnings            []string                `json:"warnings,omitempty"`
 }
 
 // OpportunityScoreResponse is the typed response for OpportunityScorer.

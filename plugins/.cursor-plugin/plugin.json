@@ -1,8 +1,8 @@
 {
   "name": "quasarank",
   "displayName": "Quasarank",
-  "version": "0.1.1",
-  "description": "SEO & GEO for B2B SaaS: keyword research, competitor analysis, technical site audits, rank tracking, AI visibility, GSC/GA4, and sandboxed HTML reports.",
+  "version": "1.0.0",
+  "description": "Open-source SEO & GEO workbench: technical site audits, keyword research, competitor analysis, rank tracking, AI visibility, GSC/GA4, and sandboxed HTML reports.",
   "author": { "name": "Quasarank" },
   "license": "MIT",
   "logo": "assets/icon.png",

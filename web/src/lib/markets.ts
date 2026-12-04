@@ -104,10 +104,6 @@ export function getMarketByCountry(country: string): MarketOption | undefined {
   return marketByCountryMap.get(iso);
 }
 
-export function getMarketByLocationCode(locationCode: number): MarketOption | undefined {
-  return marketByLocationMap.get(locationCode);
-}
-
 export function getDefaultLanguageForLocation(codeOrCountry: number | string): string {
   if (typeof codeOrCountry === 'number') {
     return marketByLocationMap.get(codeOrCountry)?.defaultLanguage ?? DEFAULT_LANGUAGE;

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -12,8 +13,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/config"
+	"github.com/quasarank/quasarank/internal/domain"
 )
 
 // newCapturingLogger returns a logger that writes JSON records through the
@@ -497,23 +502,32 @@ func TestCallerInfo_AuthorAndContext(t *testing.T) {
 	}
 }
 
-func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
+func TestRegistry_Catalog_ToolsAndSchemaInvariants(t *testing.T) {
 	reg, err := NewDefaultRegistry(ToolDeps{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("NewDefaultRegistry(nil services): %v", err)
 	}
 	allListed := reg.List(ListOptions{IncludeWidgets: true})
-	const wantTotalTools = 42
+	const (
+		wantTotalTools    = 77
+		wantStandardTools = 75
+	)
 	if len(allListed) != wantTotalTools {
-		t.Fatalf("Loop 2 catalog has %d tools, want exact %d: %v", len(allListed), wantTotalTools, defNames(allListed))
+		t.Fatalf("tool catalog has %d tools, want exact %d: %v", len(allListed), wantTotalTools, defNames(allListed))
 	}
 
 	wantGroupCounts := map[string]int{
 		"projects":      6,
 		"keywords":      6,
-		"domain_serp":   7,
+		"domain_serp":   8,
 		"ai_visibility": 16,
+		"rank_tracking": 8,
+		"gsc":           4,
+		"ga4":           11,
 		"site_audit":    7,
+		"indexnow":      1,
+		"reports":       8,
+		"widgets":       2,
 	}
 	wantAllTools := map[string]string{
 		// Group 1: projects (6)
@@ -530,7 +544,7 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 		"research_keywords":      "keywords",
 		"save_keywords":          "keywords",
 		"get_keyword_metrics":    "keywords",
-		// Group 3: domain_serp (7)
+		// Group 3: domain_serp (8)
 		"get_backlinks_overview":         "domain_serp",
 		"get_backlinks_profile":          "domain_serp",
 		"get_domain_overview":            "domain_serp",
@@ -538,6 +552,7 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 		"get_serp_results":               "domain_serp",
 		"search_serp_locations":          "domain_serp",
 		"find_serp_competitors":          "domain_serp",
+		"get_ranked_keywords":            "domain_serp",
 		// Group 4: ai_visibility (16)
 		"get_ai_visibility_tracker":      "ai_visibility",
 		"generate_ai_visibility_prompts": "ai_visibility",
@@ -555,6 +570,32 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 		"research_ai_visibility_prompts": "ai_visibility",
 		"complete_ai_research_setup":     "ai_visibility",
 		"update_ai_research_keywords":    "ai_visibility",
+		// Group 5: rank_tracking (8)
+		"create_rank_tracker":           "rank_tracking",
+		"get_rank_tracker":              "rank_tracking",
+		"get_rank_history":              "rank_tracking",
+		"add_rank_tracking_keywords":    "rank_tracking",
+		"remove_rank_tracking_keywords": "rank_tracking",
+		"pin_rank_tracking_keywords":    "rank_tracking",
+		"estimate_rank_tracker_cost":    "rank_tracking",
+		"run_rank_tracker":              "rank_tracking",
+		// Group 7: gsc (4)
+		"list_search_console_sites":      "gsc",
+		"set_search_console_site":        "gsc",
+		"get_search_console_performance": "gsc",
+		"inspect_urls":                   "gsc",
+		// ga4 (11)
+		"list_google_analytics_properties":           "ga4",
+		"set_google_analytics_property":              "ga4",
+		"get_google_analytics_organic_landing_pages": "ga4",
+		"get_google_analytics_page_performance":      "ga4",
+		"get_google_analytics_key_events":            "ga4",
+		"get_search_opportunities":                   "ga4",
+		"get_google_analytics_organic_overview":      "ga4",
+		"get_google_analytics_traffic_acquisition":   "ga4",
+		"get_google_analytics_measurement_health":    "ga4",
+		"get_google_analytics_site_search":           "ga4",
+		"get_google_analytics_audience_breakdown":    "ga4",
 		// Group 8: site_audit (7)
 		"run_site_audit":       "site_audit",
 		"list_site_audits":     "site_audit",
@@ -563,6 +604,23 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 		"get_audit_issues":     "site_audit",
 		"get_audit_pages":      "site_audit",
 		"get_audit_lighthouse": "site_audit",
+		// Group 10: indexnow (1)
+		"submit_indexnow_urls": "indexnow",
+		// Group 11: reports (8)
+		"save_report":            "reports",
+		"list_reports":           "reports",
+		"get_report":             "reports",
+		"set_report_sharing":     "reports",
+		"delete_report":          "reports",
+		"list_report_templates":  "reports",
+		"save_report_template":   "reports",
+		"delete_report_template": "reports",
+		// Group 12: widgets (2, MCP Apps only)
+		"show_serp_results":               "widgets",
+		"show_search_console_performance": "widgets",
+	}
+	if len(allListed) != len(wantAllTools) {
+		t.Fatalf("tool catalog has %d tools, want exactly the %d named tools", len(allListed), len(wantAllTools))
 	}
 
 	gotGroupCounts := make(map[string]int, len(wantGroupCounts))
@@ -573,7 +631,16 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 		gotGroupCounts[def.Group]++
 		if def.IsWidget {
 			widgetCount++
-			t.Errorf("%s: widget tool must not be registered in Loop 2", def.Name)
+			if !slices.Contains(widgetToolNames, def.Name) || def.Group != "widgets" {
+				t.Errorf("%s: unexpected widget tool in group %q", def.Name, def.Group)
+			}
+		}
+		if wantSource := slices.Contains([]string{"get_serp_results", "get_search_console_performance"}, def.Name); def.WidgetSource != wantSource {
+			t.Errorf("%s: WidgetSource = %v, want %v", def.Name, def.WidgetSource, wantSource)
+		}
+		// Explicit zero-projectId OutputSchema scan across all 77 tools.
+		if strings.Contains(string(def.OutputSchema), "projectId") {
+			t.Errorf("%s: output schema mentions projectId", def.Name)
 		}
 		if !slices.Contains(CanonicalGroups, def.Group) {
 			t.Errorf("%s: group %q is not a canonical group", def.Name, def.Group)
@@ -582,7 +649,7 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 			t.Errorf("whoami must not be registered")
 		}
 		if wantGroup, ok := wantAllTools[def.Name]; !ok {
-			t.Errorf("unexpected tool %q (group %q) in Loop 2 catalog", def.Name, def.Group)
+			t.Errorf("unexpected tool %q (group %q) in tool catalog", def.Name, def.Group)
 		} else if def.Group != wantGroup {
 			t.Errorf("%s: group = %q, want %q", def.Name, def.Group, wantGroup)
 		}
@@ -595,15 +662,15 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 			t.Errorf("%s: annotations must not be nil", def.Name)
 		}
 	}
-	if widgetCount != 0 {
-		t.Errorf("widget tool count = %d, want 0", widgetCount)
+	if widgetCount != 2 {
+		t.Errorf("widget tool count = %d, want 2", widgetCount)
 	}
 	if !reflect.DeepEqual(gotGroupCounts, wantGroupCounts) {
-		t.Errorf("Loop 2 group counts = %v, want %v", gotGroupCounts, wantGroupCounts)
+		t.Errorf("tool catalog group counts = %v, want %v", gotGroupCounts, wantGroupCounts)
 	}
 	for name, group := range wantAllTools {
 		if _, ok := byName[name]; !ok {
-			t.Errorf("Loop 2 tool %q (group %q) is missing", name, group)
+			t.Errorf("catalog tool %q (group %q) is missing", name, group)
 		}
 	}
 
@@ -642,13 +709,78 @@ func TestRegistry_Loop2Catalog_FortyTwoToolsAndSchemaInvariants(t *testing.T) {
 		t.Errorf("annotations: status %+v delete %+v run %+v", status, del, run)
 	}
 
+	wantFirstPartyAnn := map[string]ToolAnnotations{
+		"list_search_console_sites":                  {ReadOnlyHint: true, OpenWorldHint: true},
+		"set_search_console_site":                    {IdempotentHint: true, OpenWorldHint: true},
+		"get_search_console_performance":             {ReadOnlyHint: true, OpenWorldHint: true},
+		"inspect_urls":                               {ReadOnlyHint: true, OpenWorldHint: true},
+		"submit_indexnow_urls":                       {OpenWorldHint: true},
+		"list_google_analytics_properties":           {ReadOnlyHint: true, OpenWorldHint: true},
+		"set_google_analytics_property":              {DestructiveHint: true, IdempotentHint: true, OpenWorldHint: true},
+		"get_google_analytics_organic_landing_pages": {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_google_analytics_page_performance":      {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_google_analytics_key_events":            {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_search_opportunities":                   {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_google_analytics_organic_overview":      {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_google_analytics_traffic_acquisition":   {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_google_analytics_measurement_health":    {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_google_analytics_site_search":           {ReadOnlyHint: true, OpenWorldHint: true},
+		"get_google_analytics_audience_breakdown":    {ReadOnlyHint: true, OpenWorldHint: true},
+	}
+	for name, wantA := range wantFirstPartyAnn {
+		def := byName[name]
+		if def.Annotations == nil || *def.Annotations != wantA || !def.RequiresProjectID {
+			t.Errorf("%s: annotations = %+v RequiresProjectID = %v, want %+v and true", name, def.Annotations, def.RequiresProjectID, wantA)
+		}
+		if strings.Contains(string(def.OutputSchema), "projectId") {
+			t.Errorf("%s: output schema mentions projectId", name)
+		}
+	}
+	// The rank_tracking tools are not first-party (they price DataForSEO SERP
+	// checks), so they follow their own spec 4.4 annotation table.
+	wantRankAnn := map[string]ToolAnnotations{
+		"create_rank_tracker":           {},
+		"get_rank_tracker":              {ReadOnlyHint: true},
+		"get_rank_history":              {ReadOnlyHint: true},
+		"add_rank_tracking_keywords":    {},
+		"remove_rank_tracking_keywords": {DestructiveHint: true},
+		"pin_rank_tracking_keywords":    {},
+		"estimate_rank_tracker_cost":    {ReadOnlyHint: true},
+		"run_rank_tracker":              {OpenWorldHint: true},
+		"get_ranked_keywords":           {OpenWorldHint: true},
+	}
+	for name, wantA := range wantRankAnn {
+		def := byName[name]
+		if def.Annotations == nil || *def.Annotations != wantA || !def.RequiresProjectID {
+			t.Errorf("%s: annotations = %+v RequiresProjectID = %v, want %+v and true", name, def.Annotations, def.RequiresProjectID, wantA)
+		}
+		if strings.Contains(string(def.OutputSchema), "projectId") {
+			t.Errorf("%s: output schema mentions projectId", name)
+		}
+	}
+	for _, name := range widgetToolNames {
+		def := byName[name]
+		wantA := ToolAnnotations{ReadOnlyHint: true, DestructiveHint: false, OpenWorldHint: false}
+		if def.Annotations == nil || *def.Annotations != wantA || !def.RequiresProjectID || def.IsWrite {
+			t.Errorf("%s: annotations = %+v RequiresProjectID = %v IsWrite = %v", name, def.Annotations, def.RequiresProjectID, def.IsWrite)
+		}
+		if !reflect.DeepEqual(def.Meta, WidgetToolMeta()) {
+			t.Errorf("%s: Meta = %v, want WidgetToolMeta()", name, def.Meta)
+		}
+	}
+
 	nonWidgets := reg.List(ListOptions{})
-	if len(nonWidgets) != wantTotalTools {
-		t.Fatalf("non-widget listing has %d tools, want exact %d", len(nonWidgets), wantTotalTools)
+	if len(nonWidgets) != wantStandardTools {
+		t.Fatalf("non-widget listing has %d tools, want exact %d", len(nonWidgets), wantStandardTools)
+	}
+	for _, def := range nonWidgets {
+		if def.IsWidget || strings.Contains(string(def.OutputSchema), "resultId") {
+			t.Errorf("%s: non-widget listing has a widget tool or a resultId schema", def.Name)
+		}
 	}
 	excluded := []string{"list_projects", "create_project", "get_project_context"}
 	sam := reg.List(ListOptions{StripProjectID: true, ExcludeNames: excluded})
-	const wantSAMTools = 39
+	const wantSAMTools = 72
 	if len(sam) != wantSAMTools {
 		t.Fatalf("SAM listing has %d tools, want exact %d: %v", len(sam), wantSAMTools, defNames(sam))
 	}
@@ -704,5 +836,61 @@ func TestRegistry_InvokeContainsHandlerPanic(t *testing.T) {
 	}
 	if strings.Contains(logged, panicCanary) || strings.Contains(out.Text, panicCanary) {
 		t.Fatalf("argument value leaked: log %s text %q", logged, out.Text)
+	}
+}
+
+// countingProjectRepo is a projects.Repository with zero projects that counts
+// GetByID calls. Every other method panics through the nil embedded interface,
+// so an unexpected repository call fails the test loudly.
+type countingProjectRepo struct {
+	projects.Repository
+	getByID atomic.Int64
+}
+
+func (r *countingProjectRepo) GetByID(context.Context, uuid.UUID, bool) (projects.Project, error) {
+	r.getByID.Add(1)
+	return projects.Project{}, fmt.Errorf("%w: project not found", domain.ErrNotFound)
+}
+
+// TestNewDefaultRegistry_UnknownProjectNotFoundAcrossGroups pins that every
+// group with a project check rejects an unknown projectId with not_found
+// through ProjectToolDeps.Projects alone, with no other service configured.
+func TestNewDefaultRegistry_UnknownProjectNotFoundAcrossGroups(t *testing.T) {
+	repo := &countingProjectRepo{}
+	reg, err := NewDefaultRegistry(ToolDeps{
+		ProjectToolDeps: ProjectToolDeps{Projects: projects.NewService(repo)},
+		Logger:          slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewDefaultRegistry: %v", err)
+	}
+	unknown := uuid.NewString()
+	cases := []struct {
+		tool string
+		args string
+	}{
+		{"research_project_website", fmt.Sprintf(`{"projectId":%q,"website":"https://example.com"}`, unknown)},
+		{"get_keyword_metrics", fmt.Sprintf(`{"projectId":%q,"keywords":["b2b crm"]}`, unknown)},
+		{"list_site_audits", fmt.Sprintf(`{"projectId":%q}`, unknown)},
+		{"get_backlinks_overview", fmt.Sprintf(`{"projectId":%q,"target":"example.com"}`, unknown)},
+		{"get_domain_overview", fmt.Sprintf(`{"projectId":%q,"domain":"example.com"}`, unknown)},
+		{"get_search_console_performance", fmt.Sprintf(`{"projectId":%q}`, unknown)},
+		{"submit_indexnow_urls", fmt.Sprintf(`{"projectId":%q,"urls":["https://example.com/a"]}`, unknown)},
+		{"list_google_analytics_properties", fmt.Sprintf(`{"projectId":%q}`, unknown)},
+		{"get_rank_tracker", fmt.Sprintf(`{"projectId":%q}`, unknown)},
+		{"list_reports", fmt.Sprintf(`{"projectId":%q}`, unknown)},
+	}
+	for _, tc := range cases {
+		before := repo.getByID.Load()
+		out, err := reg.Invoke(mcpCallerCtx(), tc.tool, json.RawMessage(tc.args))
+		if err != nil {
+			t.Fatalf("%s: protocol error %v", tc.tool, err)
+		}
+		if code := errorCode(t, out); code != "not_found" {
+			t.Errorf("%s: code = %q, want not_found (text=%q)", tc.tool, code, out.Text)
+		}
+		if calls := repo.getByID.Load() - before; calls < 1 {
+			t.Errorf("%s: project GetByID calls = %d, want at least 1", tc.tool, calls)
+		}
 	}
 }

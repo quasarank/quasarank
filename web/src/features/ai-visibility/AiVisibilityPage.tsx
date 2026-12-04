@@ -433,7 +433,7 @@ export function AiVisibilityPage() {
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-slate-900">AI Visibility</h1>
             <p className="mt-0.5 text-xs text-slate-500">
-              B2B SaaS Generative Engine Optimization (GEO) tracking, evidence inspection, and
+              Generative Engine Optimization (GEO) tracking, evidence inspection, and
               citation intelligence.
             </p>
           </div>

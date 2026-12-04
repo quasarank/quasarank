@@ -18,6 +18,7 @@ import {
   type IssueGroupCount,
   type IssueSeverity,
 } from '../../lib/api';
+import { escapeCsvCell } from '../../lib/csv';
 import { formatIssueDetails, getAuditRuleSpec } from './auditCatalog';
 
 const SEVERITY_ORDER: readonly IssueSeverity[] = ['critical', 'warning', 'info'];
@@ -45,14 +46,7 @@ const SEVERITY_META: Readonly<
   },
 };
 
-function escapeCsvCell(value: string): string {
-  if (/[",\r\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
-}
-
-function buildIssuesCsv(rows: readonly AuditIssue[]): string {
+export function buildIssuesCsv(rows: readonly AuditIssue[]): string {
   const header = ['Severity', 'Issue Type', 'Rule Title', 'Page URL', 'Details'];
   const lines = [header.join(',')];
   for (const row of rows) {
@@ -191,7 +185,7 @@ function IssueGroupAffectedUrls({
   );
 }
 
-export interface IssuesViewProps {
+interface IssuesViewProps {
   projectId: string;
   auditId: string;
   issueGroups: IssueGroupCount[];

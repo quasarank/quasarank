@@ -25,9 +25,9 @@ describe('vite dev proxy configuration', () => {
       '/mcp',
       '/r/',
       '/e/',
-      '/report-map/',
       '/report-widgets/',
     ]);
+    expect(keys).not.toContain('/report-map/');
 
     for (const key of keys) {
       expect(proxy[key]).toEqual({
@@ -46,14 +46,18 @@ describe('vite dev proxy configuration', () => {
       '/api/v1/health',
       '/mcp',
       '/r/token-123',
+      '/r/share/token-123',
       '/e/embed-123',
-      '/report-map/tile/1/2/3.png',
+      '/e/embed-123/data',
       '/report-widgets/v1.js',
     ];
     for (const route of backendRoutes) {
       const matched = keys.some((prefix) => route.startsWith(prefix));
       expect(matched, `Backend route ${route} must match a Vite proxy prefix`).toBe(true);
     }
+
+    const deadMapRoute = '/report-map/tile/1/2/3.png';
+    expect(keys.some((prefix) => deadMapRoute.startsWith(prefix))).toBe(false);
   });
 });
 

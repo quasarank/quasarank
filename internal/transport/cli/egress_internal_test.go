@@ -106,7 +106,7 @@ func TestNewProviderRegistry_RemoteSlotFollowsEgressMode(t *testing.T) {
 	}))
 	defer stub.Close()
 
-	caps := config.DefaultCapabilities()
+	caps := config.DefaultConfig().APISwap.Capabilities
 	caps[domain.CapSearchOpportunityScorer] = config.CapabilitySlotConfig{Mode: config.ModeRemoteAPI}
 	score := func(mode string) error {
 		cfg := modeCfg(mode)

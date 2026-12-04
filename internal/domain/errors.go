@@ -81,6 +81,47 @@ var (
 
 	// ErrTagInUse indicates a saved keyword tag cannot be deleted while it is still assigned to saved keywords.
 	ErrTagInUse = errors.New("domain: tag in use")
+
+	// ErrForbidden indicates the caller lacks permission for the requested resource,
+	// such as binding a Search Console site the Google account cannot read.
+	ErrForbidden = errors.New("domain: forbidden")
+
+	// ErrAuthConfigMissing indicates the Google OAuth client credentials are not configured.
+	ErrAuthConfigMissing = errors.New("domain: google oauth client not configured")
+
+	// ErrNotConnected indicates the project has no Google connection for the requested provider.
+	ErrNotConnected = errors.New("domain: google account not connected")
+
+	// ErrPropertyNotSelected indicates a Google connection exists but no Search Console site
+	// or GA4 property is bound to it yet.
+	ErrPropertyNotSelected = errors.New("domain: google property not selected")
+
+	// ErrRequiresReconnect indicates the Google grant is unusable (missing or revoked refresh
+	// token, invalid access token, or insufficient scope) and the user must reconnect. It maps
+	// to 424, never 401, so it cannot be confused with a local session expiry.
+	ErrRequiresReconnect = errors.New("domain: google connection requires reconnect")
+
+	// ErrAPIDisabled indicates the Google API is disabled for the OAuth client's cloud project.
+	ErrAPIDisabled = errors.New("domain: google api disabled")
+
+	// ErrSiteInaccessible indicates the bound Search Console site returned 403 or 404.
+	ErrSiteInaccessible = errors.New("domain: search console site inaccessible")
+
+	// ErrPropertyInaccessible indicates the bound GA4 property returned 403 or 404.
+	ErrPropertyInaccessible = errors.New("domain: analytics property inaccessible")
+
+	// ErrReportIncompatible indicates the GA4 Data API rejected the requested report (HTTP 400).
+	ErrReportIncompatible = errors.New("domain: report incompatible")
+
+	// ErrQuotaExhausted indicates a first-party Google API quota or rate limit was hit (HTTP 429).
+	ErrQuotaExhausted = errors.New("domain: quota exhausted")
+
+	// ErrMalformedResponse indicates a first-party upstream 2xx body failed schema, header,
+	// or numeric validation.
+	ErrMalformedResponse = errors.New("domain: malformed upstream response")
+
+	// ErrTransientUpstream indicates a first-party upstream timeout, network error, or HTTP 5xx.
+	ErrTransientUpstream = errors.New("domain: transient upstream error")
 )
 
 // ErrorStatusAndCode maps a domain sentinel error (including wrapped errors) to its
@@ -123,6 +164,30 @@ func ErrorStatusAndCode(err error) (status int, code string) {
 		return http.StatusBadRequest, "UNKNOWN_LOCATION"
 	case errors.Is(err, ErrTagInUse):
 		return http.StatusConflict, "TAG_IN_USE"
+	case errors.Is(err, ErrForbidden):
+		return http.StatusForbidden, "FORBIDDEN"
+	case errors.Is(err, ErrAuthConfigMissing):
+		return http.StatusServiceUnavailable, "AUTH_CONFIG_MISSING"
+	case errors.Is(err, ErrNotConnected):
+		return http.StatusNotFound, "NOT_CONNECTED"
+	case errors.Is(err, ErrPropertyNotSelected):
+		return http.StatusConflict, "PROPERTY_NOT_SELECTED"
+	case errors.Is(err, ErrRequiresReconnect):
+		return http.StatusFailedDependency, "REQUIRES_RECONNECT"
+	case errors.Is(err, ErrAPIDisabled):
+		return http.StatusServiceUnavailable, "API_DISABLED"
+	case errors.Is(err, ErrSiteInaccessible):
+		return http.StatusForbidden, "SITE_INACCESSIBLE"
+	case errors.Is(err, ErrPropertyInaccessible):
+		return http.StatusForbidden, "PROPERTY_INACCESSIBLE"
+	case errors.Is(err, ErrReportIncompatible):
+		return http.StatusBadRequest, "REPORT_INCOMPATIBLE"
+	case errors.Is(err, ErrQuotaExhausted):
+		return http.StatusTooManyRequests, "QUOTA_EXHAUSTED"
+	case errors.Is(err, ErrMalformedResponse):
+		return http.StatusBadGateway, "MALFORMED_RESPONSE"
+	case errors.Is(err, ErrTransientUpstream):
+		return http.StatusBadGateway, "TRANSIENT_ERROR"
 	default:
 		return http.StatusInternalServerError, "INTERNAL_ERROR"
 	}
@@ -151,6 +216,18 @@ var userMessageSentinels = []struct {
 	{ErrInvalidModelName, "invalid model name"},
 	{ErrUnknownLocation, "unknown location"},
 	{ErrTagInUse, "tag is in use"},
+	{ErrForbidden, "forbidden"},
+	{ErrAuthConfigMissing, "Google OAuth client is not configured"},
+	{ErrNotConnected, "Google account is not connected"},
+	{ErrPropertyNotSelected, "no Google property is selected"},
+	{ErrRequiresReconnect, "Google connection requires reconnect"},
+	{ErrAPIDisabled, "Google API is disabled for this cloud project"},
+	{ErrSiteInaccessible, "Search Console site is inaccessible"},
+	{ErrPropertyInaccessible, "Analytics property is inaccessible"},
+	{ErrReportIncompatible, "report is incompatible"},
+	{ErrQuotaExhausted, "quota exhausted"},
+	{ErrMalformedResponse, "malformed upstream response"},
+	{ErrTransientUpstream, "transient upstream error"},
 }
 
 // UserMessage returns the caller-facing text of err with any leading domain
@@ -197,6 +274,20 @@ func CLIExitCode(err error) int {
 		errors.Is(err, ErrExternalRateLimited),
 		errors.Is(err, ErrExternalUnavailable),
 		errors.Is(err, ErrExternalUnsupportedEndpoint):
+		return 3
+	case errors.Is(err, ErrAuthConfigMissing),
+		errors.Is(err, ErrReportIncompatible):
+		return 2
+	case errors.Is(err, ErrForbidden),
+		errors.Is(err, ErrNotConnected),
+		errors.Is(err, ErrPropertyNotSelected),
+		errors.Is(err, ErrRequiresReconnect),
+		errors.Is(err, ErrAPIDisabled),
+		errors.Is(err, ErrSiteInaccessible),
+		errors.Is(err, ErrPropertyInaccessible),
+		errors.Is(err, ErrQuotaExhausted),
+		errors.Is(err, ErrMalformedResponse),
+		errors.Is(err, ErrTransientUpstream):
 		return 3
 	default:
 		return 1

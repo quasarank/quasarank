@@ -28,14 +28,14 @@ import { ALL_MARKET_OPTIONS, isClaudeSupportedCountry } from './aivisMarkets';
 const MAX_PROMPT_LENGTH = 500;
 const MAX_HIGHLIGHT_BRAND_LENGTH = 250;
 
-export interface ExplorerModelMeta {
+interface ExplorerModelMeta {
   slug: AIVisExploreModelSlug;
   label: string;
   costWebSearch: number;
   costNoWebSearch: number;
 }
 
-export const EXPLORER_MODEL_OPTIONS: readonly ExplorerModelMeta[] = [
+const EXPLORER_MODEL_OPTIONS: readonly ExplorerModelMeta[] = [
   { slug: 'chat_gpt', label: 'ChatGPT', costWebSearch: 0.09, costNoWebSearch: 0.05 },
   { slug: 'claude', label: 'Claude', costWebSearch: 0.18, costNoWebSearch: 0.08 },
   { slug: 'gemini', label: 'Gemini', costWebSearch: 0.11, costNoWebSearch: 0.05 },
@@ -282,7 +282,7 @@ function ExplorerResultCard({ item, hasHighlightBrand }: ExplorerResultCardProps
   );
 }
 
-export interface PromptExplorerTabProps {
+interface PromptExplorerTabProps {
   projectId: string;
   defaultCountry?: string;
   defaultBrand?: string;
@@ -471,7 +471,7 @@ export function PromptExplorerTab({
                   setErrorMessage(null);
                 }
               }}
-              placeholder="What are the best B2B SaaS observability platforms for Kubernetes teams?"
+              placeholder="What are the best observability platforms for Kubernetes teams?"
               className="mt-1.5 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
             />
           </div>

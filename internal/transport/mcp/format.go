@@ -1,6 +1,7 @@
 package mcptransport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/quasarank/quasarank/internal/app/aivis"
+	"github.com/quasarank/quasarank/internal/app/google"
+	"github.com/quasarank/quasarank/internal/app/reports"
+	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 )
 
@@ -43,6 +47,20 @@ const (
 	externalUnsupportedMsg = "This endpoint is not supported by the configured external provider route."
 	internalErrorMsgFmt    = "Internal error while running %s."
 	inputReasonFallback    = "invalid value"
+
+	quotaExhaustedMsgFmt    = "The Google API quota is exhausted. Retry after %d seconds."
+	transientUpstreamMsg    = "The Google API timed out or returned a server error. Retry shortly; this is not a problem with the request."
+	malformedResponseMsg    = "The Google API returned a response Quasarank could not read. Retry later."
+	authConfigMissingMsg    = "The Google OAuth client is not configured. Set QUASARANK_GOOGLE_OAUTH_CLIENT_ID and QUASARANK_GOOGLE_OAUTH_CLIENT_SECRET, then restart Quasarank."
+	notConnectedMsg         = "Google is not connected for this project. Connect it on the project's Integrations page."
+	propertyNotSelectedMsg  = "Google is connected, but no Search Console site or Analytics property is selected for this project yet."
+	requiresReconnectMsg    = "The Google connection expired or lost a required permission. Reconnect Google on the project's Integrations page."
+	siteInaccessibleMsg     = "The connected Google account can no longer read the bound Search Console site. Select a verified site or check its permissions."
+	propertyInaccessibleMsg = "The connected Google account can no longer read the bound Analytics property. Select another property or check its permissions."
+	reportIncompatibleMsg   = "Google Analytics rejected this combination of dimensions and metrics."
+	shareLinkUnreadableMsg  = "The stored share link for this report cannot be read with the current master key, for example after the key changed. Call set_report_sharing with public:false, then with public:true, to mint a new local loopback link."
+
+	defaultQuotaRetryAfterSeconds = 60
 )
 
 // TruncateText keeps s when it is at most MCPTextCharBudget runes; otherwise it
@@ -310,10 +328,74 @@ func MapToolError(tool string, err error, logger *slog.Logger) ToolOutput {
 		return ErrorOutput("upstream_unavailable", upstreamMsg, nil)
 	case errors.Is(err, domain.ErrExternalUnsupportedEndpoint):
 		return ErrorOutput("endpoint_unsupported", externalUnsupportedMsg, nil)
+	case errors.Is(err, domain.ErrQuotaExhausted):
+		retry := quotaRetryAfterSeconds(err)
+		return ErrorOutput("quota_exhausted", fmt.Sprintf(quotaExhaustedMsgFmt, retry), map[string]any{"retryAfterSeconds": retry})
+	case errors.Is(err, domain.ErrTransientUpstream):
+		return ErrorOutput("transient_error", transientUpstreamMsg, nil)
+	case errors.Is(err, domain.ErrMalformedResponse):
+		return ErrorOutput("malformed_response", malformedResponseMsg, nil)
+	case errors.Is(err, domain.ErrForbidden):
+		return ErrorOutput("forbidden", domain.UserMessage(err), nil)
+	case errors.Is(err, domain.ErrAuthConfigMissing):
+		return ErrorOutput("auth_config_missing", authConfigMissingMsg, nil)
+	case errors.Is(err, domain.ErrNotConnected):
+		return ErrorOutput("not_connected", notConnectedMsg, nil)
+	case errors.Is(err, domain.ErrPropertyNotSelected):
+		return ErrorOutput("property_not_selected", propertyNotSelectedMsg, nil)
+	case errors.Is(err, domain.ErrRequiresReconnect):
+		return ErrorOutput("requires_reconnect", requiresReconnectMsg, nil)
+	case errors.Is(err, domain.ErrAPIDisabled):
+		return ErrorOutput("api_disabled", apiDisabledMessage(err), nil)
+	case errors.Is(err, domain.ErrSiteInaccessible):
+		return ErrorOutput("site_inaccessible", siteInaccessibleMsg, nil)
+	case errors.Is(err, domain.ErrPropertyInaccessible):
+		return ErrorOutput("property_inaccessible", propertyInaccessibleMsg, nil)
+	case errors.Is(err, domain.ErrReportIncompatible):
+		return ErrorOutput("report_incompatible", reportIncompatibleMsg, nil)
+	case errors.Is(err, reports.ErrShareTokenUnreadable):
+		// The wrapped crypto error carries no secret, but it is not useful to
+		// the model; log only the tool name.
+		logger.Warn("mcp report share token unreadable", "tool", tool)
+		return ErrorOutput("share_link_unreadable", shareLinkUnreadableMsg, nil)
 	default:
 		logger.Error("mcp tool failed", "tool", tool, "err", err)
 		return ErrorOutput("internal_error", fmt.Sprintf(internalErrorMsgFmt, tool), nil)
 	}
+}
+
+// quotaRetryAfterSeconds returns the clamped Retry-After carried by a
+// first-party upstream error, or the 60-second default when none is known.
+func quotaRetryAfterSeconds(err error) int {
+	var apiErr *google.APIError
+	if errors.As(err, &apiErr) && apiErr.RetryAfterSeconds > 0 {
+		return apiErr.RetryAfterSeconds
+	}
+	return defaultQuotaRetryAfterSeconds
+}
+
+// apiDisabledMessage names the disabled Google API when the error carries it.
+func apiDisabledMessage(err error) string {
+	api := "The Google API"
+	var apiErr *google.APIError
+	if errors.As(err, &apiErr) && strings.TrimSpace(apiErr.API) != "" {
+		api = "The " + apiErr.API
+	}
+	return api + " is disabled for the Google Cloud project behind the OAuth client. Enable it in the Google Cloud console, then retry; reconnecting does not help."
+}
+
+// integrationsURL is the absolute Integrations page of a project, where the
+// user connects Google. It uses the caller's base URL, else fallbackBase, else
+// the default loopback port, so stdio callers still get an absolute link.
+func integrationsURL(ctx context.Context, projectID uuid.UUID, fallbackBase string) string {
+	base := strings.TrimRight(CallerFrom(ctx).BaseURL, "/")
+	if base == "" {
+		base = strings.TrimRight(fallbackBase, "/")
+	}
+	if base == "" {
+		base = "http://127.0.0.1:" + strconv.Itoa(config.DefaultPort)
+	}
+	return base + "/projects/" + projectID.String() + "/integrations"
 }
 
 // asSentence ends msg with a period unless it already ends a sentence, so

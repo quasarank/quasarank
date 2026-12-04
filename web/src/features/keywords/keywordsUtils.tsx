@@ -5,8 +5,7 @@ import {
   type SavedKeywordRow,
   type TagColor,
 } from '../../lib/api';
-
-export { safeExternalHref } from '../../lib/url';
+import { escapeCsvCell } from '../../lib/csv';
 
 export const EM_DASH = '\u2014';
 
@@ -153,22 +152,6 @@ export function parseOptionalFloat(raw: string): number | undefined {
   return n;
 }
 
-function sanitizeCsvCell(raw: string): string {
-  const clean = raw.replace(/\0/g, '');
-  if (clean.length > 0 && /^[=+\-@\t\r\n]/.test(clean)) {
-    return `'${clean}`;
-  }
-  return clean;
-}
-
-function escapeCsvCell(raw: string): string {
-  const neutralized = sanitizeCsvCell(raw);
-  if (/[",\r\n]/.test(neutralized)) {
-    return `"${neutralized.replace(/"/g, '""')}"`;
-  }
-  return neutralized;
-}
-
 export function buildResearchCsv(
   rows: readonly KeywordResearchRow[],
   localizedLabel?: string,
@@ -250,7 +233,7 @@ export function triggerCsvDownload(csvText: string, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
-export interface TrendSparklineProps {
+interface TrendSparklineProps {
   points: readonly MonthlySearchPoint[];
   keyword: string;
 }

@@ -136,15 +136,6 @@ func WithFetchTimeout(d time.Duration) Option {
 	}
 }
 
-// WithUserAgent overrides the outbound User-Agent header. Empty values are ignored.
-func WithUserAgent(ua string) Option {
-	return func(s *Scraper) {
-		if trimmed := strings.TrimSpace(ua); trimmed != "" {
-			s.userAgent = trimmed
-		}
-	}
-}
-
 // Scraper implements SSRF-hardened lightweight site reading, sitemap URL discovery,
 // and optional data.js_renderer fallback on WAF blocks or empty SPA shells.
 type Scraper struct {

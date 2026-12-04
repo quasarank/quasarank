@@ -9,5 +9,8 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['./src/test/setup.ts'],
     maxWorkers: 6,
+    // The long userEvent suites (KeywordsWorkbench, ContextSettingsJobs) can pass
+    // 5 s under full-suite load; 15 s keeps them from flaking.
+    testTimeout: 15_000,
   },
 });

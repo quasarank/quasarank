@@ -3,40 +3,91 @@ title = "quasarank gitleaks config"
 [extend]
 useDefault = true
 
-# Test canaries only: each entry is scoped to one exact test file AND one exact pattern.
+# Scoped false-positive allowlists only: each entry requires exact file path AND exact literal pattern.
 
-[[allowlists]]
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
 description = "Golden PageSpeed canary key in the Lighthouse parity test"
 condition = "AND"
 paths = ['''(^|/)internal/app/audit/lighthouse_parity_test\.go$''']
 regexes = ['''golden-canary-psi-key-0000''']
 
-[[allowlists]]
-description = "Golden canary API key and error-map fixtures in the remote parity test"
+[[rules.allowlists]]
+description = "Golden canary API key and error-map fixture in the remote parity test"
 condition = "AND"
 paths = ['''(^|/)internal/provider/remote_parity_test\.go$''']
-regexes = ['''golden-canary-api-key-0000''', '''ErrRemoteAuth''']
+regexes = ['''golden-canary-api-key-0000''', '''forbidden-403''']
 
-[[allowlists]]
+[[rules.allowlists]]
 description = "Synthetic PageSpeed key canary in the audit API test"
 condition = "AND"
 paths = ['''(^|/)internal/transport/http/api_audit_test\.go$''']
 regexes = ['''G6_PSI_SECRET_KEY_5d10''']
 
-[[allowlists]]
+[[rules.allowlists]]
 description = "Synthetic OpenRouter key canary in the testdb resolver test"
 condition = "AND"
 paths = ['''(^|/)internal/testutil/testdb_test\.go$''']
 regexes = ['''canary-secret-0451''']
 
-[[allowlists]]
+[[rules.allowlists]]
 description = "Synthetic DataForSEO password canary in the domain intelligence API test"
 condition = "AND"
 paths = ['''(^|/)internal/transport/http/domainintel_test\.go$''']
 regexes = ['''di-canary-pass-776655''']
 
-[[allowlists]]
+[[rules.allowlists]]
 description = "Synthetic DataForSEO password canary in the backlinks API test"
 condition = "AND"
 paths = ['''(^|/)internal/transport/http/backlinks_test\.go$''']
 regexes = ['''bl-canary-pass-554433''']
+
+[[rules.allowlists]]
+description = "Synthetic IndexNow hex key fixture in the IndexNow key test"
+condition = "AND"
+paths = ['''(^|/)internal/app/indexnow/key_test\.go$''']
+regexes = ['''0123456789abcdef0123456789abcdef''']
+
+[[rules.allowlists]]
+description = "Synthetic IndexNow hex key fixture in the IndexNow verification test"
+condition = "AND"
+paths = ['''(^|/)internal/app/indexnow/verify_test\.go$''']
+regexes = ['''0123456789abcdef0123456789abcdef''']
+
+[[rules.allowlists]]
+description = "Synthetic DataForSEO password canary in the MCP rank tools test"
+condition = "AND"
+paths = ['''(^|/)internal/transport/mcp/tools_rank_test\.go$''']
+regexes = ['''rank-mcp-secret-pw-31d7''']
+
+[[rules.allowlists]]
+description = "Synthetic IndexNow hex key fixture in the first-party integrations UI test"
+condition = "AND"
+paths = ['''(^|/)web/src/__tests__/FirstPartyIntegrations\.test\.tsx$''']
+regexes = ['''0123456789abcdef0123456789abcdef''']
+
+[[rules.allowlists]]
+description = "Synthetic IndexNow hex key fixture in the search performance workbench UI test"
+condition = "AND"
+paths = ['''(^|/)web/src/__tests__/SearchPerformanceWorkbench\.test\.tsx$''']
+regexes = ['''0123456789abcdef0123456789abcdef''']
+
+[[rules.allowlists]]
+description = "Synthetic report embed token fixture in the dashboard reports API test"
+condition = "AND"
+paths = ['''(^|/)web/src/__tests__/apiReportsDashboard\.test\.ts$''']
+regexes = ['''ZyXwVuTsRqPoNmLkJiHgFeDcBa987654''']
+
+[[rules.allowlists]]
+description = "Synthetic report embed token fixture in the dashboard reports embeds UI test"
+condition = "AND"
+paths = ['''(^|/)web/src/__tests__/DashboardReportsEmbeds\.test\.tsx$''']
+regexes = ['''ZyXwVuTsRqPoNmLkJiHgFeDcBa987654''']
+
+[[rules.allowlists]]
+description = "GA4 coverage pill identifier keys in the opportunities tab UI component"
+condition = "AND"
+paths = ['''(^|/)web/src/features/first-party/OpportunitiesTab\.tsx$''']
+regexes = ['''unmatched_ga4_rows''', '''invalid_ga4_rows''']

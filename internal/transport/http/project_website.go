@@ -86,7 +86,8 @@ func (s *Server) extendWriteDeadline(w http.ResponseWriter, r *http.Request, d t
 	if err := rc.SetWriteDeadline(time.Now().Add(d)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		if s.logger != nil {
 			s.logger.DebugContext(r.Context(), "extend write deadline failed",
-				slog.String("path", r.URL.Path),
+				// /e/{token}/data extends its deadline too, so the path is redacted.
+				slog.String("path", redactedRequestPath(r)),
 				slog.Duration("deadline", d),
 				slog.String("err", s.sanitizeExternalText(err.Error())),
 			)

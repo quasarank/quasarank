@@ -653,17 +653,6 @@ type PromptMutationResult struct {
 	Prompts  []Prompt `json:"prompts"`
 }
 
-// RunCountsUpdate holds recomputed aggregate counts and status for an AI visibility run.
-type RunCountsUpdate struct {
-	ExpectedCount int                        `json:"expected_count"`
-	AnsweredCount int                        `json:"answered_count"`
-	NoAnswerCount int                        `json:"no_answer_count"`
-	FailedCount   int                        `json:"failed_count"`
-	PendingCount  int                        `json:"pending_count"`
-	EngineCounts  map[Engine]EngineRunCounts `json:"engine_counts"`
-	Status        string                     `json:"status"`
-}
-
 // ObservationEvidenceInput carries atomic observation update + sources + matches for PersistObservationEvidence.
 type ObservationEvidenceInput struct {
 	ProjectID         uuid.UUID       `json:"project_id"`
@@ -696,13 +685,6 @@ type ResultsQueryFilter struct {
 	OutcomeStatus  string      `json:"outcome_status,omitempty"`
 	Offset         int         `json:"offset,omitempty"`
 	Limit          int         `json:"limit,omitempty"`
-}
-
-// SourcesQueryFilter extends ResultsQueryFilter with source grouping and ownership filters.
-type SourcesQueryFilter struct {
-	ResultsQueryFilter
-	GroupBy   string `json:"group_by,omitempty"`
-	Ownership string `json:"ownership,omitempty"`
 }
 
 // TrendObservationRow carries one observation plus its run scope and target-brand match for trend calculation.

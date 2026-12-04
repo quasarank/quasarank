@@ -1,7 +1,7 @@
 {
   "name": "quasarank",
-  "version": "0.1.1",
-  "description": "SEO & GEO for B2B SaaS: keyword research, competitor analysis, technical site audits, rank tracking, AI visibility, GSC/GA4, and sandboxed HTML reports.",
+  "version": "1.0.0",
+  "description": "Open-source SEO & GEO workbench: technical site audits, keyword research, competitor analysis, rank tracking, AI visibility, GSC/GA4, and sandboxed HTML reports.",
   "author": { "name": "Quasarank" },
   "license": "MIT",
   "skills": "./skills/",
@@ -12,15 +12,17 @@
   ],
   "interface": {
     "displayName": "Quasarank",
-    "shortDescription": "SEO & GEO research tools for B2B SaaS.",
+    "shortDescription": "Open-source SEO & GEO audit and research tools.",
     "longDescription": "Research keywords, analyze competitors and backlinks, run technical site audits, track organic rankings, inspect Search Console and GA4 data, and track AI search visibility using your local Quasarank Go workbench.",
     "developerName": "Quasarank",
     "category": "Productivity",
     "capabilities": ["Keyword research", "Competitor analysis", "Site audits", "Search Console", "AI visibility"],
     "defaultPrompt": [
-      "Audit my site and give me a prioritized technical fix plan.",
-      "Set up my SEO project context and key pages.",
-      "Inspect the critical and warning issues from my latest site audit."
+      "Set up my project in Quasarank and connect Search Console and GA4.",
+      "Run a site audit and give me the 1-3 fixes that matter most.",
+      "Find striking-distance keywords in Search Console and plan content for them.",
+      "Check our AI search visibility and recommend GEO improvements.",
+      "Summarize this month's SEO and GEO results as a saved Quasarank report."
     ],
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png"

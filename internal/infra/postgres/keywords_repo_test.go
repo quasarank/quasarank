@@ -970,3 +970,104 @@ func TestKeywordsRepo_TagModesImportAtomicAndFilters(t *testing.T) {
 		t.Fatalf("imported row = %+v err=%v, want 1 row with 2 unioned tags", impPage.Rows, err)
 	}
 }
+
+func TestKeywordsRepo_GetCachedKeywordMetrics_NationalScope(t *testing.T) {
+	ctx, pool, projRepo, kwRepo := openKeywordsTestPG(t)
+	projA := createTestProjectPG(t, ctx, pool, projRepo, "kw-cached-proj-a-pg")
+	projB := createTestProjectPG(t, ctx, pool, projRepo, "kw-cached-proj-b-pg")
+
+	fetched := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
+	if _, err := kwRepo.UpsertKeywordMetrics(ctx, projA.ID, []keywords.KeywordMetricUpsert{
+		{Keyword: "seo tool", LocationCode: 2840, LanguageCode: "en", SearchVolume: intPtrPG(1300), KeywordDifficulty: intPtrPG(41), CPC: float64PtrPG(7.5), FetchedAt: fetched},
+		{Keyword: "crm", LocationCode: 2840, LanguageCode: "en", SearchVolume: intPtrPG(90500), FetchedAt: fetched},
+		{Keyword: "seo tool", LocationCode: 2826, LanguageCode: "en", SearchVolume: intPtrPG(480), FetchedAt: fetched},
+		{Keyword: "seo\x00tool", LocationCode: 2840, LanguageCode: "en", SearchVolume: intPtrPG(210), FetchedAt: fetched},
+	}); err != nil {
+		t.Fatalf("seed projA metrics: %v", err)
+	}
+	if _, err := kwRepo.UpsertKeywordMetrics(ctx, projB.ID, []keywords.KeywordMetricUpsert{
+		{Keyword: "crm", LocationCode: 2840, LanguageCode: "en", SearchVolume: intPtrPG(1), FetchedAt: fetched},
+	}); err != nil {
+		t.Fatalf("seed projB metrics: %v", err)
+	}
+
+	got, err := kwRepo.GetCachedKeywordMetrics(ctx, projA.ID, 2840, "en", []string{" SEO Tool ", "missing"})
+	if err != nil {
+		t.Fatalf("GetCachedKeywordMetrics national: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("national lookup len = %d (%+v), want 1", len(got), got)
+	}
+	m, ok := got["seo tool"]
+	if !ok {
+		t.Fatalf("national lookup keys = %+v, want key %q", got, "seo tool")
+	}
+	if m.SearchVolume == nil || *m.SearchVolume != 1300 || m.KeywordDifficulty == nil || *m.KeywordDifficulty != 41 || m.CPC == nil || *m.CPC != 7.5 {
+		t.Fatalf("seo tool metric = %+v, want volume 1300, KD 41, CPC 7.5", m)
+	}
+	if !m.FetchedAt.Equal(fetched) || m.FetchedAt.Location() != time.UTC {
+		t.Fatalf("seo tool FetchedAt = %v, want %v UTC", m.FetchedAt, fetched)
+	}
+
+	crm, err := kwRepo.GetCachedKeywordMetrics(ctx, projA.ID, 2840, "en", []string{"CRM", "crm", "  crm\t"})
+	if err != nil || len(crm) != 1 {
+		t.Fatalf("deduped crm lookup = %+v err=%v, want 1 entry", crm, err)
+	}
+	if c := crm["crm"]; c.SearchVolume == nil || *c.SearchVolume != 90500 || c.KeywordDifficulty != nil || c.CPC != nil {
+		t.Fatalf("crm metric = %+v, want volume 90500 and nil KD/CPC", c)
+	}
+
+	// NUL-bearing input normalizes like the writer (SanitizeNUL before trim and lowercase).
+	nul, err := kwRepo.GetCachedKeywordMetrics(ctx, projA.ID, 2840, "en", []string{"\x00CRM", "seo\x00tool"})
+	if err != nil || len(nul) != 2 {
+		t.Fatalf("NUL-bearing lookup = %+v err=%v, want 2 entries", nul, err)
+	}
+	if c := nul["crm"]; c.SearchVolume == nil || *c.SearchVolume != 90500 {
+		t.Fatalf("NUL crm metric = %+v, want volume 90500", c)
+	}
+	if s := nul["seotool"]; s.SearchVolume == nil || *s.SearchVolume != 210 {
+		t.Fatalf("NUL seotool metric = %+v, want volume 210", s)
+	}
+
+	// 1200 distinct keys span three 500-key chunks; the hit sits in the last chunk.
+	many := make([]string, 0, 1201)
+	for i := range 1200 {
+		many = append(many, fmt.Sprintf("filler keyword %04d", i))
+	}
+	many = append(many, "SEO TOOL")
+	chunked, err := kwRepo.GetCachedKeywordMetrics(ctx, projA.ID, 2840, "en", many)
+	if err != nil || len(chunked) != 1 || chunked["seo tool"].SearchVolume == nil || *chunked["seo tool"].SearchVolume != 1300 {
+		t.Fatalf("chunked lookup = %+v err=%v, want only seo tool with volume 1300", chunked, err)
+	}
+
+	emptyCases := []struct {
+		name      string
+		projectID uuid.UUID
+		location  int
+		language  string
+		keywords  []string
+	}{
+		{name: "other location", projectID: projA.ID, location: 2276, language: "en", keywords: []string{"seo tool", "crm"}},
+		{name: "other language", projectID: projA.ID, location: 2840, language: "de", keywords: []string{"seo tool"}},
+		{name: "other project", projectID: projB.ID, location: 2840, language: "en", keywords: []string{"seo tool"}},
+		{name: "unknown project", projectID: uuid.New(), location: 2840, language: "en", keywords: []string{"seo tool"}},
+		{name: "empty slice", projectID: projA.ID, location: 2840, language: "en", keywords: []string{}},
+		{name: "nil slice", projectID: projA.ID, location: 2840, language: "en", keywords: nil},
+		{name: "blank and unmatchable keys", projectID: projA.ID, location: 2840, language: "en", keywords: []string{"", "   ", "\x00", " \x00 "}},
+	}
+	for _, tc := range emptyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := kwRepo.GetCachedKeywordMetrics(ctx, tc.projectID, tc.location, tc.language, tc.keywords)
+			if err != nil {
+				t.Fatalf("GetCachedKeywordMetrics: %v", err)
+			}
+			if res == nil || len(res) != 0 {
+				t.Fatalf("result = %#v, want non-nil empty map", res)
+			}
+		})
+	}
+
+	if _, err := kwRepo.GetCachedKeywordMetrics(ctx, uuid.Nil, 2840, "en", []string{"seo tool"}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("nil project err = %v, want ErrValidation", err)
+	}
+}

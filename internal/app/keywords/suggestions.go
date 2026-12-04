@@ -97,13 +97,6 @@ func normalizeNilWebsiteResearcher(v WebsiteResearcher) WebsiteResearcher {
 	return v
 }
 
-func normalizeNilGSCSeedSource(v GSCSeedSource) GSCSeedSource {
-	if isTypedNilInterface(v) {
-		return nil
-	}
-	return v
-}
-
 func normalizeNilTrackerTopicSource(v TrackerTopicSource) TrackerTopicSource {
 	if isTypedNilInterface(v) {
 		return nil
@@ -147,6 +140,7 @@ func (s *Service) GetSuggested(ctx context.Context, projectID uuid.UUID) (Sugges
 		gscSeeds  []SuggestedKeyword
 		connected bool
 	)
+	// GSC seeds are optional; nil disables the zero-cost seed path.
 	if s.gscSeeds != nil {
 		seeds, ok, gscErr := s.gscSeeds.ListStrikingDistanceSeeds(ctx, project.ID)
 		if gscErr != nil {

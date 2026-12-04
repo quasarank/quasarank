@@ -7,8 +7,8 @@ import {
 
 export const MAX_DOMAIN_FILTER_CONDITIONS = 8;
 export const MAX_COMPETITOR_KEYWORDS = 100;
-export const MAX_COMPETITOR_KEYWORD_CHARS = 120;
-export const MAX_EXCLUDE_DOMAINS = 50;
+const MAX_COMPETITOR_KEYWORD_CHARS = 120;
+const MAX_EXCLUDE_DOMAINS = 50;
 
 export const SUBFOLDER_PATH_REQUIRED_ERROR =
   'Add a path to use Subfolder (e.g. example.com/blog)';
@@ -29,7 +29,7 @@ const TLD_PATTERN = /^(?:[a-z]{2,}|xn--[a-z0-9-]{2,})$/;
 const STRICT_INT_PATTERN = /^-?\d+$/;
 const STRICT_FLOAT_PATTERN = /^-?(?:\d+\.?\d*|\.\d+)$/;
 
-export interface TargetValidationResult {
+interface TargetValidationResult {
   valid: boolean;
   error: string | null;
 }
@@ -268,7 +268,7 @@ export function countRelevantPagesConditions(
   return count;
 }
 
-export interface ParsedNumericFieldResult {
+interface ParsedNumericFieldResult {
   value: number | undefined;
   error: string | null;
 }
@@ -385,7 +385,7 @@ export interface RelevantPagesFilterDraft {
   maxVol: string;
 }
 
-export interface ValidatedDomainFilterDraft<T> {
+interface ValidatedDomainFilterDraft<T> {
   filters: T;
   search: string;
   errors: string[];
@@ -473,7 +473,7 @@ export function validateRelevantPagesFilterDraft(
   };
 }
 
-export interface ParsedCompetitorKeywordsResult {
+interface ParsedCompetitorKeywordsResult {
   keywords: string[];
   error: string | null;
   valid: boolean;

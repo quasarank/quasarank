@@ -225,12 +225,6 @@ type stubStatelessAIVisLLM struct {
 	filterFn   func(context.Context, string, string, int) ([]int, float64, error)
 }
 
-func (c *stubStatelessAIVisLLM) setConfigured(v bool) {
-	c.mu.Lock()
-	c.configured = v
-	c.mu.Unlock()
-}
-
 func (c *stubStatelessAIVisLLM) IsConfigured(context.Context) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

@@ -1,6 +1,6 @@
 # Contributing to Quasarank
 
-Thank you for your interest in Quasarank, a local-first SEO and generative engine optimization (GEO) workbench for B2B SaaS teams.
+Thank you for your interest in Quasarank, a local-first SEO and generative engine optimization (GEO) workbench.
 
 ## Policy: issues first, curated pull requests welcome
 
@@ -12,7 +12,7 @@ Security problems are never filed as public issues or pull requests. Report them
 
 ## Scope
 
-Quasarank targets growth-stage B2B SaaS teams (vertical SaaS, DevTools, security/compliance, workflow, and AI-native B2B SaaS) and the B2B SaaS agencies that serve them. Contributions for online retail e-commerce integrations or for consumer brick-and-mortar local listings (map grids, business profile reviews) are out of scope and will be declined.
+Quasarank serves technical SEO specialists, developers, growth teams, and the agencies that manage their sites, in any industry. Contributions for online retail e-commerce integrations or for consumer brick-and-mortar local listings (map grids, business profile reviews) are out of scope and will be declined.
 
 Use "GEO" for generative AI search. Do not add proprietary algorithms; external capabilities belong behind configurable placeholder API slots.
 

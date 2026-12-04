@@ -196,6 +196,30 @@ func makeSerpTaskGetCassette(
 	return c
 }
 
+func TestIsGoogleGotoURL(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"https://www.google.com/goto?url=abc", true},
+		{"https://google.co.uk/goto?x=1", true},
+		{"  https://WWW.Google.DE/goto?url=abc  ", true},
+		{"https://example.com/goto", false},
+		{"https://www.google.com/search?q=x", false},
+		{"https://www.google.com/goto/extra", false},
+		{"https://maps.google.com/goto?url=abc", false},
+		{"", false},
+		{"   ", false},
+		{"not a url", false},
+		{"http://[::1/%zz", false},
+		{"\x00goto", false},
+	} {
+		if got := keywords.IsGoogleGotoURL(tc.raw); got != tc.want {
+			t.Errorf("IsGoogleGotoURL(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestMergeSerpReads_RRFFormulaGotoUnwrapAndDeterministicOrder(t *testing.T) {
 	t.Run("constants match Spec 4.4.A verbatim", func(t *testing.T) {
 		if keywords.SERPAnalysisDepth != 10 {

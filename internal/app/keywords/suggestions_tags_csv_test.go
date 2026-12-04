@@ -958,56 +958,6 @@ func TestCSV_RoundTripBOMFormulaInjectionAndAtomicFailure(t *testing.T) {
 		if !bytes.Contains(withoutBOM, []byte(`"b2b, ""quoted"" crm"`)) {
 			t.Fatalf("expected RFC 4180 escaped quoted field in raw CSV:\n%s", string(withoutBOM))
 		}
-
-		// ExportResearchCSV national vs localized 6-column headers.
-		resRows := []keywords.KeywordResearchRow{
-			{
-				Keyword:           "=formula kw",
-				SearchVolume:      &vol,
-				CPC:               &cpc,
-				Competition:       &comp,
-				KeywordDifficulty: &kd,
-				Intent:            "commercial",
-			},
-		}
-		var natBuf bytes.Buffer
-		if err := keywords.ExportResearchCSV(&natBuf, resRows, "", false); err != nil {
-			t.Fatalf("ExportResearchCSV national: %v", err)
-		}
-		if bytes.HasPrefix(natBuf.Bytes(), []byte{0xEF, 0xBB, 0xBF}) {
-			t.Fatalf("includeBOM=false must not emit BOM")
-		}
-		natRecs, err := csv.NewReader(bytes.NewReader(natBuf.Bytes())).ReadAll()
-		if err != nil {
-			t.Fatalf("parse national research CSV: %v", err)
-		}
-		wantNatHeader := []string{"Keyword", "Volume", "CPC", "Competition", "Score", "Intent"}
-		if !slices.Equal(natRecs[0], wantNatHeader) {
-			t.Fatalf("national research header = %q, want %q", natRecs[0], wantNatHeader)
-		}
-		if natRecs[1][0] != "'=formula kw" || natRecs[1][2] != "4.50" || natRecs[1][3] != "0.33" {
-			t.Fatalf("national research row = %q", natRecs[1])
-		}
-
-		var locBuf bytes.Buffer
-		if err := keywords.ExportResearchCSV(&locBuf, resRows, "Austin, Texas, United States", false); err != nil {
-			t.Fatalf("ExportResearchCSV localized: %v", err)
-		}
-		locRecs, err := csv.NewReader(bytes.NewReader(locBuf.Bytes())).ReadAll()
-		if err != nil {
-			t.Fatalf("parse localized research CSV: %v", err)
-		}
-		wantLocHeader := []string{
-			"Keyword",
-			"Volume (Austin, Texas, United States)",
-			"CPC (Austin, Texas, United States)",
-			"Competition (Austin, Texas, United States)",
-			"Score",
-			"Intent",
-		}
-		if !slices.Equal(locRecs[0], wantLocHeader) {
-			t.Fatalf("localized research header = %q, want %q", locRecs[0], wantLocHeader)
-		}
 	})
 
 	t.Run("parse_headerless_plaintext_dedup_and_validation_errors", func(t *testing.T) {
@@ -1265,26 +1215,13 @@ func TestCSV_RoundTripBOMFormulaInjectionAndAtomicFailure(t *testing.T) {
 		}
 
 		// 2. Duplicate rows in structured CSV union tags cleanly + localized 6-column research CSV ignores local Volume/CPC/Competition while retaining national Score & Intent.
-		var locResearch bytes.Buffer
-		localVol := 9999
-		localCPC := 9.99
-		localComp := 0.88
-		natKD := 61
-		if err := keywords.ExportResearchCSV(&locResearch, []keywords.KeywordResearchRow{
-			{
-				Keyword:           "austin crm",
-				SearchVolume:      &localVol,
-				CPC:               &localCPC,
-				Competition:       &localComp,
-				KeywordDifficulty: &natKD,
-				Intent:            "transactional",
-			},
-		}, "Austin, Texas, United States", true); err != nil {
-			t.Fatalf("ExportResearchCSV localized: %v", err)
-		}
+		// Fixture: a BOM-prefixed localized 6-column research CSV as the web research export emits it.
+		locResearch := "\xEF\xBB\xBF" +
+			`Keyword,"Volume (Austin, Texas, United States)","CPC (Austin, Texas, United States)","Competition (Austin, Texas, United States)",Score,Intent` + "\n" +
+			"austin crm,9999,9.99,0.88,61,transactional\n"
 		locImp, err := svc.ImportKeywords(ctx, keywords.ImportKeywordsInput{
 			ProjectID:  dstProj.ID,
-			RawCSV:     locResearch.Bytes(),
+			RawCSV:     []byte(locResearch),
 			DefaultTag: "local-import",
 		})
 		if err != nil {

@@ -1264,6 +1264,74 @@ func upsertKeywordMetricsTxSQLite(ctx context.Context, tx *sql.Tx, projectID uui
 	return totalAffected, nil
 }
 
+// GetCachedKeywordMetrics reads stored national keyword_metrics on the read pool in 500-key chunks, keyed by
+// keywords.NormalizeKeyword. It never calls a vendor; misses are absent from the non-nil result map.
+func (r *KeywordsRepository) GetCachedKeywordMetrics(ctx context.Context, projectID uuid.UUID, locationCode int, languageCode string, kws []string) (map[string]keywords.CachedKeywordMetric, error) {
+	if projectID == uuid.Nil {
+		return nil, fmt.Errorf("%w: project_id is required", domain.ErrValidation)
+	}
+	out := make(map[string]keywords.CachedKeywordMetric)
+	keys := keywords.CachedMetricLookupKeys(kws)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	lang := strings.TrimSpace(domain.SanitizeNUL(languageCode))
+	readDB := r.db.ReadDB()
+
+	for start := 0; start < len(keys); start += sqKeywordsWriteChunkSize {
+		end := min(start+sqKeywordsWriteChunkSize, len(keys))
+		chunk := keys[start:end]
+
+		args := make([]any, 0, len(chunk)+3)
+		args = append(args, projectID.String(), locationCode, lang)
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		if err := scanCachedKeywordMetricsSQLite(ctx, readDB, `
+			SELECT keyword, search_volume, keyword_difficulty, cpc, fetched_at
+			FROM keyword_metrics
+			WHERE project_id = ? AND location_code = ? AND language_code = ? AND keyword IN (`+sqlPlaceholders(len(chunk))+`)
+		`, args, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func scanCachedKeywordMetricsSQLite(ctx context.Context, q sqlQuerier, query string, args []any, out map[string]keywords.CachedKeywordMetric) error {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("keywords: query cached metrics: %w", MapError(err, ""))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			kw         string
+			volume     sql.NullInt64
+			kd         sql.NullInt64
+			cpc        sql.NullFloat64
+			fetchedRaw string
+		)
+		if err := rows.Scan(&kw, &volume, &kd, &cpc, &fetchedRaw); err != nil {
+			return fmt.Errorf("keywords: scan cached metric: %w", MapError(err, ""))
+		}
+		fetchedAt, err := ParseTime(fetchedRaw)
+		if err != nil {
+			return fmt.Errorf("%w: parse cached metric fetched_at: %v", domain.ErrDatabase, err)
+		}
+		out[kw] = keywords.CachedKeywordMetric{
+			SearchVolume:      nullIntPtrSQLite(volume),
+			KeywordDifficulty: nullIntPtrSQLite(kd),
+			CPC:               nullFloat64PtrSQLite(cpc),
+			FetchedAt:         fetchedAt,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("keywords: iterate cached metrics: %w", MapError(err, ""))
+	}
+	return nil
+}
+
 // ListTags returns all tags for an active project with their assigned saved keyword counts.
 func (r *KeywordsRepository) ListTags(ctx context.Context, projectID uuid.UUID) ([]keywords.SavedKeywordTagSummary, error) {
 	readDB := r.db.ReadDB()

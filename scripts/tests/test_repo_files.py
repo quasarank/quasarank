@@ -17,6 +17,7 @@ GITIGNORE_ENTRIES = [
     "!.env.example",
     "bin/",
     "tmp/",
+    "/node_modules/",
     "web/node_modules/",
     "internal/ui/dist/assets/",
     "*.pem",
@@ -67,6 +68,45 @@ MANIFESTS = [
     "plugins/.cursor-plugin/plugin.json",
 ]
 
+NEUTRAL_SURFACES = (
+    "web/index.html",
+    "scripts/ui-placeholders.sh",
+    "internal",
+    "plugins",
+    "web/src",
+    "README.md",
+    ".github",
+)
+
+INDUSTRY_LOCK = re.compile(r"\b(?:b2b|saas)\b", re.I)
+
+_NEUTRAL_SKIP_DIRS = frozenset({"testdata", "__tests__", "test", "testutil"})
+_NEUTRAL_SKIP_SUFFIXES = ("_test.go", ".test.ts", ".test.tsx")
+
+
+def _neutral_surface_files():
+    crc = load_script("clean-room-check")
+    skip_dirs = set(crc.SKIP_DIR_NAMES) | _NEUTRAL_SKIP_DIRS
+    out = []
+    for entry in NEUTRAL_SURFACES:
+        path = REPO / entry
+        if path.is_file():
+            out.append(entry)
+            continue
+        if not path.is_dir():
+            raise FileNotFoundError(entry)
+        for root, dirs, files in os.walk(path):
+            base = Path(root).relative_to(REPO).as_posix()
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and base + "/" + d != "internal/ui")
+            for name in sorted(files):
+                rel = base + "/" + name
+                if name.endswith(_NEUTRAL_SKIP_SUFFIXES):
+                    continue
+                if b"\x00" in (REPO / rel).read_bytes():
+                    continue
+                out.append(rel)
+    return out
+
 
 class RepoFilesTest(unittest.TestCase):
     def test_gitignore_covers_local_artifacts(self):
@@ -81,6 +121,10 @@ class RepoFilesTest(unittest.TestCase):
         for name in sorted(crc.SKIP_DIR_NAMES - {".git"}):
             self.assertIn(name, ignored, name)
 
+    def test_root_node_modules_ignored(self):
+        lines = (REPO / ".gitignore").read_text().splitlines()
+        self.assertIn("/node_modules/", lines)
+
     def test_license_is_canonical_mit(self):
         self.assertEqual((REPO / "LICENSE").read_text(), MIT_LICENSE)
         self.assertEqual(MIT_LICENSE.splitlines()[2], "Copyright (c) 2026 Quasarank Contributors")
@@ -91,7 +135,7 @@ class RepoFilesTest(unittest.TestCase):
         for rel in MANIFESTS:
             data = json.loads((REPO / rel).read_text())
             self.assertEqual(data.get("license"), "MIT", rel)
-            self.assertEqual(data.get("version"), "0.1.1", rel)
+            self.assertEqual(data.get("version"), "1.0.0", rel)
 
     def test_ui_placeholder_script_writes_expected_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,10 +146,20 @@ class RepoFilesTest(unittest.TestCase):
             self.assertNotIn("<script", index)
             title = re.compile(r"<title>([^<]*)</title>")
             generated = title.search(index).group(1)
-            self.assertEqual(generated, "Quasarank Lite — SEO &amp; GEO for B2B SaaS")
+            self.assertEqual(generated, "Quasarank Lite — Open-Source SEO &amp; GEO Workbench")
             self.assertEqual(generated, title.search((REPO / "web/index.html").read_text()).group(1))
             self.assertIn('<div id="widget-root"></div>', Path(tmp, "widget/index.html").read_text())
+            self.assertIn('<script type="module"></script>', Path(tmp, "widget/index.html").read_text())
             self.assertIn("LabReportWidgets", Path(tmp, "report-widgets/v1.js").read_text())
+
+    def test_product_surfaces_are_industry_neutral(self):
+        hits = []
+        for rel in _neutral_surface_files():
+            text = (REPO / rel).read_text(encoding="utf-8", errors="replace")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if INDUSTRY_LOCK.search(line):
+                    hits.append(f"{rel}:{lineno}: {line.strip()}")
+        self.assertEqual(hits, [], "\n".join(hits))
 
     def _public_docs(self):
         docs = [REPO / n for n in ("README.md", "SECURITY.md", "CHANGELOG.md")]
@@ -272,20 +326,25 @@ class RepoFilesTest(unittest.TestCase):
         self.assertEqual(recipe[2].strip(), "go vet ./...")
         self.assertNotIn("LAB_", make)
 
-    def test_positioning_is_b2b_saas_everywhere(self):
+    def test_positioning_is_open_source_workbench_everywhere(self):
         pins = {
-            "README.md": ("Local-first, single-binary SEO and GEO workbench for B2B SaaS (MIT open-source edition). "
-                          "Built with Go, CLI, MCP server, embedded React UI, and SQLite (default) or PostgreSQL 16.",
-                          "SEO operators at growth-stage B2B SaaS companies (vertical SaaS, DevTools, security/compliance, "
-                          "workflow, and AI-native B2B SaaS) and B2B SaaS agencies."),
-            ".github/CONTRIBUTING.md": ("a local-first SEO and generative engine optimization (GEO) workbench for B2B SaaS teams.",
+            "README.md": (
+                "Local-first, single-binary SEO and GEO workbench (MIT open-source edition) — built to help your site "
+                "rank everywhere search happens. Built with Go, CLI, MCP server, embedded React UI, and SQLite (default) "
+                "or PostgreSQL 16.",
+                "It is built for technical SEO specialists, developers, and growth teams, in-house or at agencies that "
+                "manage several client sites, on websites in any industry.",
+            ),
+            ".github/CONTRIBUTING.md": ("a local-first SEO and generative engine optimization (GEO) workbench.",
                                         "online retail e-commerce integrations", "consumer brick-and-mortar local listings"),
-            ".github/PULL_REQUEST_TEMPLATE.md": ("- [ ] The change stays within B2B SaaS SEO and GEO scope.",),
-            ".github/ISSUE_TEMPLATE/feature.yml": ("why it matters for B2B SaaS SEO and GEO work.",),
-            "CHANGELOG.md": ("- Project and context workspace for B2B SaaS SEO and GEO work.",),
+            ".github/PULL_REQUEST_TEMPLATE.md": ("- [ ] The change stays within SEO and GEO workbench scope.",),
+            ".github/ISSUE_TEMPLATE/feature.yml": ("why it matters for your SEO and GEO work.",),
+            "CHANGELOG.md": ("- Repositioned the open-source edition as `Quasarank Lite — Open-Source SEO & GEO Workbench`",
+                             "- Project and context workspace for B2B SaaS SEO and GEO work."),  # 0.1.0 history stays verbatim
         }
         if (REPO / "AGENTS.md").is_file():
-            pins["AGENTS.md"] = ("workbench for Business-to-Business (B2B) Software as a Service (SaaS): a Go",)
+            pins["AGENTS.md"] = ("Generative Engine Optimization (GEO) workbench: a Go 1.26.5 backend",)
+            self.assertIsNone(INDUSTRY_LOCK.search((REPO / "AGENTS.md").read_text()), "AGENTS.md")
         for rel, needles in pins.items():
             text = (REPO / rel).read_text()
             for needle in needles:

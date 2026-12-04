@@ -1,7 +1,6 @@
 package external
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,24 +22,17 @@ import (
 )
 
 const (
-	defaultLLMConcurrency       = 4
-	defaultLLMNonStreamTimeout  = 120 * time.Second
-	defaultLLMCheckTimeout      = 15 * time.Second
-	defaultLLMStreamHeaderWait  = 30 * time.Second
-	defaultLLMStreamIdleWait    = 45 * time.Second
-	defaultLLMStreamTotalWait   = 5 * time.Minute
-	llmSSEInitialBufBytes       = 64 * 1024
-	llmSSEMaxLineBytes          = 2 * 1024 * 1024
-	llmConservativeMinCancelUSD = 0.0001
-	maxLLMErrorBodyBytes        = 64 * 1024
-	maxLLMErrorDiagBytes        = 600
-	llmProviderName             = "openrouter"
-	llmChatEndpoint             = "/chat/completions"
-	llmKeyCheckEndpoint         = "/key"
-	llmModelsCheckEndpoint      = "/models"
-	llmKeyCheckOperation        = "llm.key_check"
-	llmModelsCheckOperation     = "llm.models_check"
-	openRouterTitleHeader       = "quasarank"
+	defaultLLMConcurrency      = 4
+	defaultLLMNonStreamTimeout = 120 * time.Second
+	defaultLLMCheckTimeout     = 15 * time.Second
+	maxLLMErrorDiagBytes       = 600
+	llmProviderName            = "openrouter"
+	llmChatEndpoint            = "/chat/completions"
+	llmKeyCheckEndpoint        = "/key"
+	llmModelsCheckEndpoint     = "/models"
+	llmKeyCheckOperation       = "llm.key_check"
+	llmModelsCheckOperation    = "llm.models_check"
+	openRouterTitleHeader      = "quasarank"
 )
 
 // LLMMessage is a single chat message in an OpenAI-compatible chat completions request.
@@ -65,7 +56,7 @@ type LLMFunctionSpec struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
-// LLMToolCall represents a model-emitted tool invocation (complete or streaming delta).
+// LLMToolCall represents a model-emitted tool invocation.
 type LLMToolCall struct {
 	Index    int             `json:"index,omitempty"`
 	ID       string          `json:"id,omitempty"`
@@ -85,7 +76,7 @@ type LLMResponseFormat struct {
 	JSONSchema json.RawMessage `json:"json_schema,omitempty"`
 }
 
-// LLMRequest describes a chat completions invocation for Complete or Stream.
+// LLMRequest describes a chat completions invocation for Complete.
 type LLMRequest struct {
 	Model           string // Optional; defaults to settings model -> "openai/gpt-5.6-luna"
 	Messages        []LLMMessage
@@ -118,15 +109,6 @@ type LLMResponse struct {
 	Usage        LLMUsage      `json:"usage"`
 }
 
-// LLMStreamChunk is one parsed Server-Sent Events delta emitted by LLMStream.Next.
-type LLMStreamChunk struct {
-	ContentDelta   string
-	ReasoningDelta string
-	ToolCallDeltas []LLMToolCall
-	FinishReason   string
-	Usage          *LLMUsage // Populated on final usage chunk when present
-}
-
 // LLMOption configures optional dependencies and runtime bounds on LLMClient.
 type LLMOption func(*LLMClient)
 
@@ -157,37 +139,17 @@ func WithLLMClock(now func() time.Time) LLMOption {
 	}
 }
 
-// WithLLMStreamTimeouts overrides the streaming header deadline, inter-chunk idle timeout,
-// and hard total stream ceiling. Non-positive durations keep their defaults.
-func WithLLMStreamTimeouts(header, idle, total time.Duration) LLMOption {
-	return func(c *LLMClient) {
-		if header > 0 {
-			c.streamHeaderTimeout = header
-		}
-		if idle > 0 {
-			c.streamIdleTimeout = idle
-		}
-		if total > 0 {
-			c.streamTotalTimeout = total
-		}
-	}
-}
-
 // LLMClient executes budget-guarded OpenRouter and OpenAI-compatible chat completions
-// (non-streaming JSON and 2 MiB-buffered SSE streaming) and zero-cost connectivity checks.
+// (non-streaming JSON) and zero-cost connectivity checks.
 type LLMClient struct {
-	settings            SettingsProvider
-	guard               *BudgetGuard
-	netClient           *netguard.Client
-	sem                 chan struct{}
-	now                 func() time.Time
-	streamHeaderTimeout time.Duration
-	streamIdleTimeout   time.Duration
-	streamTotalTimeout  time.Duration
+	settings  SettingsProvider
+	guard     *BudgetGuard
+	netClient *netguard.Client
+	sem       chan struct{}
+	now       func() time.Time
 }
 
-// NewLLMClient constructs an LLMClient with default concurrency (4), 16 MiB non-stream body cap,
-// and 30s/45s/5m streaming timeout bounds.
+// NewLLMClient constructs an LLMClient with default concurrency (4) and a 16 MiB response body cap.
 func NewLLMClient(settings SettingsProvider, guard *BudgetGuard, opts ...LLMOption) *LLMClient {
 	c := &LLMClient{
 		settings: settings,
@@ -196,11 +158,8 @@ func NewLLMClient(settings SettingsProvider, guard *BudgetGuard, opts ...LLMOpti
 			netguard.WithTimeout(defaultLLMNonStreamTimeout),
 			netguard.WithMaxBodyBytes(MaxGeneralResponseBytes),
 		),
-		sem:                 make(chan struct{}, defaultLLMConcurrency),
-		now:                 func() time.Time { return time.Now().UTC() },
-		streamHeaderTimeout: defaultLLMStreamHeaderWait,
-		streamIdleTimeout:   defaultLLMStreamIdleWait,
-		streamTotalTimeout:  defaultLLMStreamTotalWait,
+		sem: make(chan struct{}, defaultLLMConcurrency),
+		now: func() time.Time { return time.Now().UTC() },
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -259,7 +218,7 @@ type preparedLLMCall struct {
 	bodyBytes    []byte
 }
 
-func (c *LLMClient) prepareCall(ctx context.Context, req LLMRequest, stream bool) (preparedLLMCall, error) {
+func (c *LLMClient) prepareCall(ctx context.Context, req LLMRequest) (preparedLLMCall, error) {
 	if c == nil || c.settings == nil {
 		return preparedLLMCall{}, fmt.Errorf("%w: LLMClient is not initialized", domain.ErrValidation)
 	}
@@ -342,13 +301,6 @@ func (c *LLMClient) prepareCall(ctx context.Context, req LLMRequest, stream bool
 			}
 		}
 	}
-	if stream {
-		payload["stream"] = true
-		payload["stream_options"] = map[string]any{
-			"include_usage": true,
-		}
-	}
-
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return preparedLLMCall{}, fmt.Errorf("%w: marshal LLM request body: %v", domain.ErrValidation, err)
@@ -442,26 +394,6 @@ type rawLLMCompletionResponse struct {
 			ToolCalls        []LLMToolCall `json:"tool_calls"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
-	} `json:"choices"`
-	Usage *rawLLMUsage `json:"usage"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-type rawLLMStreamChunk struct {
-	ID      string `json:"id"`
-	Model   string `json:"model"`
-	Choices []struct {
-		Index int `json:"index"`
-		Delta struct {
-			Role             string        `json:"role"`
-			Content          string        `json:"content"`
-			Reasoning        string        `json:"reasoning"`
-			ReasoningContent string        `json:"reasoning_content"`
-			ToolCalls        []LLMToolCall `json:"tool_calls"`
-		} `json:"delta"`
-		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *rawLLMUsage `json:"usage"`
 	Error *struct {
@@ -599,7 +531,7 @@ func (c *LLMClient) Complete(ctx context.Context, req LLMRequest) (LLMResponse, 
 		ctx = context.Background()
 	}
 
-	prep, err := c.prepareCall(ctx, req, false)
+	prep, err := c.prepareCall(ctx, req)
 	if err != nil {
 		return LLMResponse{}, err
 	}
@@ -723,436 +655,6 @@ func (c *LLMClient) Complete(ctx context.Context, req LLMRequest) (LLMResponse, 
 		FinishReason: domain.SanitizeNUL(choice.FinishReason),
 		Usage:        usage,
 	}, nil
-}
-
-// LLMStream iterates over an active Server-Sent Events chat completions stream with
-// a 2 MiB line buffer, inter-chunk idle timeout, total ceiling timer, and guaranteed
-// idempotent spend_ledger settlement on Close or stream termination.
-type LLMStream struct {
-	client       *LLMClient
-	callerCtx    context.Context
-	streamCtx    context.Context
-	cancelStream context.CancelCauseFunc
-	resp         *http.Response
-	scanner      *bufio.Scanner
-
-	reservation    *Reservation
-	model          string
-	promptBytes    int
-	httpStatus     int
-	idleTimeout    time.Duration
-	sanitizeErrMsg func(string) string
-
-	timerMu    sync.Mutex
-	timersOff  bool
-	idleTimer  *time.Timer
-	totalTimer *time.Timer
-
-	mu             sync.Mutex
-	chunksReceived int
-	emittedBytes   int
-	hasFinalUsage  bool
-	finalUsage     LLMUsage
-	settledUsage   LLMUsage
-	sawDone        bool
-	done           bool
-	parseError     bool
-	err            error
-
-	closeOnce sync.Once
-	closeErr  error
-}
-
-// Stream opens a streaming POST {baseURL}/chat/completions SSE connection guarded by
-// BudgetGuard, the LLM concurrency semaphore, a 2 MiB bufio.Scanner buffer, and
-// header/idle/total timeout timers. Callers must call Close() when finished.
-func (c *LLMClient) Stream(ctx context.Context, req LLMRequest) (*LLMStream, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	prep, err := c.prepareCall(ctx, req, true)
-	if err != nil {
-		return nil, err
-	}
-
-	var reservation *Reservation
-	if c.guard != nil {
-		reservation, err = c.guard.Reserve(ctx, ReserveRequest{
-			Provider:     llmProviderName,
-			Endpoint:     llmChatEndpoint,
-			Operation:    string(OperationLLMChatCompletions),
-			EstimatedUSD: prep.estimatedUSD,
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if err := c.acquireSem(ctx); err != nil {
-		c.settleReservation(ctx, reservation, 0, false, nil)
-		return nil, fmt.Errorf("%w: %w", domain.ErrExternalUnavailable, err)
-	}
-
-	streamCtx, cancelStream := context.WithCancelCause(ctx)
-	totalTimer := time.AfterFunc(c.streamTotalTimeout, func() {
-		cancelStream(fmt.Errorf("%w: LLM stream exceeded total ceiling (%s)", domain.ErrExternalUnavailable, c.streamTotalTimeout))
-	})
-	var (
-		headerMu    sync.Mutex
-		headersDone bool
-	)
-	headerTimer := time.AfterFunc(c.streamHeaderTimeout, func() {
-		headerMu.Lock()
-		defer headerMu.Unlock()
-		if !headersDone {
-			cancelStream(fmt.Errorf("%w: LLM stream header deadline exceeded (%s)", domain.ErrExternalUnavailable, c.streamHeaderTimeout))
-		}
-	})
-
-	httpReq, err := buildLLMHTTPRequest(
-		streamCtx,
-		http.MethodPost,
-		prep.targetURL,
-		prep.apiKey,
-		prep.openRouter,
-		"text/event-stream",
-		prep.bodyBytes,
-	)
-	if err != nil {
-		headerMu.Lock()
-		headersDone = true
-		headerTimer.Stop()
-		headerMu.Unlock()
-		totalTimer.Stop()
-		cancelStream(nil)
-		c.releaseSem()
-		c.settleReservation(ctx, reservation, 0, false, nil)
-		return nil, err
-	}
-
-	hc := c.netClient.HTTPClient()
-	hc.Timeout = 0
-
-	resp, reqErr := hc.Do(httpReq)
-	headerMu.Lock()
-	headersDone = true
-	headerTimer.Stop()
-	headerMu.Unlock()
-
-	if reqErr == nil && streamCtx.Err() != nil {
-		_ = resp.Body.Close()
-		totalTimer.Stop()
-		cause := context.Cause(streamCtx)
-		cancelStream(nil)
-		c.releaseSem()
-		c.settleReservation(ctx, reservation, prep.estimatedUSD, false, nil)
-		return nil, cause
-	}
-
-	if reqErr != nil {
-		totalTimer.Stop()
-		cause := context.Cause(streamCtx)
-		cancelStream(nil)
-		c.releaseSem()
-
-		if isPreTransmissionNetworkError(reqErr) {
-			c.settleReservation(ctx, reservation, 0, false, nil)
-			if errors.Is(reqErr, netguard.ErrBlockedScheme) ||
-				errors.Is(reqErr, netguard.ErrBlockedHost) ||
-				errors.Is(reqErr, netguard.ErrBlockedIP) ||
-				errors.Is(reqErr, netguard.ErrTestEgressBlocked) {
-				return nil, fmt.Errorf("%w: %w", domain.ErrBlockedTarget, reqErr)
-			}
-			return nil, fmt.Errorf("%w: %w", domain.ErrExternalUnavailable, reqErr)
-		}
-
-		c.settleReservation(ctx, reservation, prep.estimatedUSD, false, nil)
-		if cause != nil && errors.Is(cause, domain.ErrExternalUnavailable) {
-			return nil, cause
-		}
-		return nil, fmt.Errorf("%w: %w", domain.ErrExternalUnavailable, reqErr)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		status := resp.StatusCode
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxLLMErrorBodyBytes))
-		_ = resp.Body.Close()
-		totalTimer.Stop()
-		cancelStream(nil)
-		c.releaseSem()
-
-		unbilled, classifiedErr := classifyLLMHTTPError(status, errBody, prep.apiKey)
-		actual := prep.estimatedUSD
-		if unbilled {
-			actual = 0
-		}
-		c.settleReservation(ctx, reservation, actual, false, &status)
-		return nil, classifiedErr
-	}
-
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, llmSSEInitialBufBytes), llmSSEMaxLineBytes)
-
-	apiKey := prep.apiKey
-	s := &LLMStream{
-		client:         c,
-		callerCtx:      ctx,
-		streamCtx:      streamCtx,
-		cancelStream:   cancelStream,
-		resp:           resp,
-		scanner:        scanner,
-		reservation:    reservation,
-		model:          prep.model,
-		promptBytes:    prep.promptBytes,
-		httpStatus:     resp.StatusCode,
-		idleTimeout:    c.streamIdleTimeout,
-		sanitizeErrMsg: func(raw string) string { return sanitizeLLMErrorMessage(raw, apiKey) },
-		totalTimer:     totalTimer,
-	}
-	s.idleTimer = time.AfterFunc(c.streamIdleTimeout, func() {
-		cancelStream(fmt.Errorf("%w: LLM stream inter-chunk idle timeout (%s)", domain.ErrExternalUnavailable, c.streamIdleTimeout))
-	})
-	return s, nil
-}
-
-func (s *LLMStream) resetIdleTimer() {
-	s.timerMu.Lock()
-	if !s.timersOff && s.idleTimer != nil {
-		s.idleTimer.Reset(s.idleTimeout)
-	}
-	s.timerMu.Unlock()
-}
-
-func (s *LLMStream) stopTimers() {
-	s.timerMu.Lock()
-	s.timersOff = true
-	if s.idleTimer != nil {
-		s.idleTimer.Stop()
-	}
-	if s.totalTimer != nil {
-		s.totalTimer.Stop()
-	}
-	s.timerMu.Unlock()
-}
-
-// Next advances to the next SSE delta chunk. It returns (zero, false) on [DONE], EOF, or error.
-// Before returning false, Next guarantees the stream is closed and spend_ledger is settled.
-func (s *LLMStream) Next() (LLMStreamChunk, bool) {
-	if s == nil {
-		return LLMStreamChunk{}, false
-	}
-
-	s.mu.Lock()
-	if s.done || s.err != nil {
-		s.mu.Unlock()
-		return LLMStreamChunk{}, false
-	}
-	s.mu.Unlock()
-
-	for {
-		s.resetIdleTimer()
-		if !s.scanner.Scan() {
-			scanErr := s.scanner.Err()
-			cause := context.Cause(s.streamCtx)
-
-			var termErr error
-			switch {
-			case cause != nil && errors.Is(cause, domain.ErrExternalUnavailable):
-				termErr = cause
-			case cause != nil:
-				termErr = cause
-			case scanErr != nil:
-				termErr = fmt.Errorf("%w: read LLM SSE stream: %v", domain.ErrExternalUnavailable, scanErr)
-			}
-
-			s.mu.Lock()
-			if termErr != nil && s.err == nil {
-				s.err = termErr
-			}
-			s.done = true
-			s.mu.Unlock()
-
-			_ = s.Close()
-			return LLMStreamChunk{}, false
-		}
-		s.resetIdleTimer()
-
-		line := strings.TrimRight(s.scanner.Text(), "\r")
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "" {
-			continue
-		}
-		if payload == "[DONE]" {
-			s.mu.Lock()
-			s.sawDone = true
-			s.done = true
-			s.mu.Unlock()
-			_ = s.Close()
-			return LLMStreamChunk{}, false
-		}
-
-		var raw rawLLMStreamChunk
-		if err := json.Unmarshal([]byte(payload), &raw); err != nil {
-			s.mu.Lock()
-			s.parseError = true
-			s.err = fmt.Errorf("%w: decode LLM SSE chunk: %v", domain.ErrInvalidResponse, err)
-			s.done = true
-			s.mu.Unlock()
-			_ = s.Close()
-			return LLMStreamChunk{}, false
-		}
-
-		if raw.Error != nil && strings.TrimSpace(raw.Error.Message) != "" {
-			msg := sanitizeLLMErrorMessage(raw.Error.Message, "")
-			if s.sanitizeErrMsg != nil {
-				msg = s.sanitizeErrMsg(raw.Error.Message)
-			}
-			s.mu.Lock()
-			s.err = fmt.Errorf("%w: %s", domain.ErrExternalUnavailable, msg)
-			s.done = true
-			s.mu.Unlock()
-			_ = s.Close()
-			return LLMStreamChunk{}, false
-		}
-
-		var chunk LLMStreamChunk
-		if len(raw.Choices) > 0 {
-			d := raw.Choices[0].Delta
-			chunk.ContentDelta = d.Content
-			chunk.ReasoningDelta = d.Reasoning
-			if chunk.ReasoningDelta == "" {
-				chunk.ReasoningDelta = d.ReasoningContent
-			}
-			chunk.ToolCallDeltas = d.ToolCalls
-			if raw.Choices[0].FinishReason != nil {
-				chunk.FinishReason = domain.SanitizeNUL(*raw.Choices[0].FinishReason)
-			}
-		}
-
-		emitted := len(chunk.ContentDelta) + len(chunk.ReasoningDelta)
-		for _, tc := range chunk.ToolCallDeltas {
-			emitted += len(tc.ID) + len(tc.Function.Name) + len(tc.Function.Arguments)
-		}
-
-		s.mu.Lock()
-		s.chunksReceived++
-		s.emittedBytes += emitted
-		if raw.Usage != nil {
-			u := convertLLMUsage(s.model, *raw.Usage)
-			s.finalUsage = u
-			s.hasFinalUsage = true
-			uCopy := u
-			chunk.Usage = &uCopy
-		}
-		s.mu.Unlock()
-
-		return chunk, true
-	}
-}
-
-// Err returns the non-nil error if the stream terminated abnormally.
-func (s *LLMStream) Err() error {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.err
-}
-
-// Usage returns the final settled token usage and USD cost (valid after Next returns false or Close).
-func (s *LLMStream) Usage() LLMUsage {
-	if s == nil {
-		return LLMUsage{}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.settledUsage.SettledCostUSD > 0 || s.settledUsage.TotalTokens > 0 || s.settledUsage.ProviderCostUSD != nil {
-		return s.settledUsage
-	}
-	return s.finalUsage
-}
-
-// Close is idempotent: it stops stream timers, closes the response body, releases the
-// concurrency semaphore permit, and settles the spend_ledger reservation via BudgetGuard.Settle.
-func (s *LLMStream) Close() error {
-	if s == nil {
-		return nil
-	}
-	s.closeOnce.Do(func() {
-		s.stopTimers()
-		if s.cancelStream != nil {
-			s.cancelStream(nil)
-		}
-		if s.resp != nil && s.resp.Body != nil {
-			s.closeErr = s.resp.Body.Close()
-		}
-		if s.client != nil {
-			s.client.releaseSem()
-		}
-
-		s.mu.Lock()
-		hasUsage := s.hasFinalUsage
-		finalUsage := s.finalUsage
-		chunks := s.chunksReceived
-		emittedBytes := s.emittedBytes
-		parseErr := s.parseError
-		streamErr := s.err
-		sawDone := s.sawDone
-		s.done = true
-		s.mu.Unlock()
-
-		var settled LLMUsage
-		var actualUSD float64
-
-		switch {
-		case hasUsage:
-			settled = finalUsage
-			actualUSD = finalUsage.SettledCostUSD
-		case chunks > 0:
-			// Mid-stream disconnect, idle timeout, or caller cancellation after >= 1 chunk
-			// without a final usage block: settle conservative max(estimatedEmittedUSD, 0.0001)
-			// bounded by reservation.EstimatedUSD.
-			estIn := int(math.Ceil(float64(s.promptBytes)/3.5)) + 64
-			estOut := int(math.Ceil(float64(emittedBytes) / 3.5))
-			estEmitted := EstimateLLMTokensCostUSD(s.model, estIn, estOut)
-			actualUSD = math.Max(estEmitted, llmConservativeMinCancelUSD)
-			if s.reservation != nil && actualUSD > s.reservation.EstimatedUSD {
-				actualUSD = s.reservation.EstimatedUSD
-			}
-			actualUSD = roundUSD(actualUSD)
-			settled.SettledCostUSD = actualUSD
-		case sawDone && !parseErr && streamErr == nil:
-			// Clean [DONE] with 0 emitted chunks and no error or usage block.
-			actualUSD = 0
-			settled.SettledCostUSD = 0
-		default:
-			// Stream returned HTTP 200 (prompt already transmitted) and ended or was closed
-			// before [DONE] with no chunks and no usage: fail closed at reservation.EstimatedUSD.
-			if s.reservation != nil {
-				actualUSD = roundUSD(s.reservation.EstimatedUSD)
-			}
-			settled.SettledCostUSD = actualUSD
-		}
-
-		s.mu.Lock()
-		s.settledUsage = settled
-		s.mu.Unlock()
-
-		if s.client != nil {
-			status := s.httpStatus
-			s.client.settleReservation(s.callerCtx, s.reservation, actualUSD, parseErr, &status)
-		}
-	})
-	return s.closeErr
 }
 
 // CheckConnectivity performs a zero-cost, budget-bypassing connectivity self-check for the

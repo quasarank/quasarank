@@ -240,16 +240,6 @@ func (t *CrawlThrottle) Backoff(rawURL, retryAfter string) (bool, error) {
 	return !t.Stopped() && count <= Max429Retries, nil
 }
 
-// Refuse records rawURL as permanently refused on 429 (skipping per-URL retries),
-// pauses the origin, and checkpoints state.
-func (t *CrawlThrottle) Refuse(rawURL, retryAfter string) error {
-	t.mu.Lock()
-	snap, prevDone, myDone := t.applyPauseLocked(rawURL, Max429Retries+1, retryAfter)
-	t.mu.Unlock()
-
-	return t.finishCheckpoint(snap, prevDone, myDone)
-}
-
 // Recovered records a non-429 response for rawURL, clearing any refusal run and
 // restoring MinThrottleIntervalMs after ThrottleRecoveryPages consecutive responses.
 func (t *CrawlThrottle) Recovered(rawURL string) error {

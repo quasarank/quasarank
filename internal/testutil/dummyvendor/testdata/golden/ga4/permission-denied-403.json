@@ -1,0 +1,26 @@
+{
+  "vendor": "ga4",
+  "name": "permission-denied-403",
+  "provenance": "Google Analytics Admin API v1beta reference; synthetic, trimmed",
+  "request": {
+    "method": "GET",
+    "path": "/v1beta/properties/123456",
+    "headers": {
+      "Authorization": "Bearer *",
+      "Accept": "application/json"
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "error": {
+        "code": 403,
+        "message": "User does not have sufficient permissions for this property. To learn more about Property ID, see the Analytics help center.",
+        "status": "PERMISSION_DENIED"
+      }
+    }
+  }
+}

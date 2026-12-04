@@ -8,13 +8,21 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/quasarank/quasarank/internal/app/aivis"
 	"github.com/quasarank/quasarank/internal/app/backlinks"
 	projctx "github.com/quasarank/quasarank/internal/app/context"
+	"github.com/quasarank/quasarank/internal/app/dashboard"
+	"github.com/quasarank/quasarank/internal/app/embeds"
+	"github.com/quasarank/quasarank/internal/app/ga4"
+	"github.com/quasarank/quasarank/internal/app/google"
+	"github.com/quasarank/quasarank/internal/app/indexnow"
 	"github.com/quasarank/quasarank/internal/app/jobs"
 	"github.com/quasarank/quasarank/internal/app/keywords"
 	"github.com/quasarank/quasarank/internal/app/projects"
+	"github.com/quasarank/quasarank/internal/app/rank"
+	"github.com/quasarank/quasarank/internal/app/reports"
 	"github.com/quasarank/quasarank/internal/config"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/postgres"
@@ -22,6 +30,7 @@ import (
 )
 
 // Bundle holds the resolved database provider and its wired persistence adapters.
+// GA4Connections is the same store instance as GoogleConnections.
 type Bundle struct {
 	Provider          string
 	Projects          projects.Repository
@@ -33,8 +42,22 @@ type Bundle struct {
 	KeywordsRepo      keywords.Repository
 	BacklinkSnapshots backlinks.SnapshotStore
 	AIVisRepo         aivis.Repository
-	Ping              func(context.Context) error
-	Close             func()
+	GoogleConnections google.ConnectionStore
+	GA4Connections    ga4.ConnectionRepository
+	IndexNowKeys      indexnow.KeyStore
+	RankRepo          rank.Repository
+	Reports           reports.ReportRepository
+	ReportTemplates   reports.TemplateRepository
+	Embeds            embeds.EmbedRepository
+	// Dashboard summary readers (spec 50 section 3.2 item 3). The search
+	// connection reader is composed with the GSC and GA4 metric ports at the
+	// composition root through dashboard.NewSearchSummaryReader.
+	DashboardAudit             dashboard.AuditSummaryReader
+	DashboardRank              dashboard.RankSummaryReader
+	DashboardAIVis             dashboard.AIVisSummaryReader
+	DashboardSearchConnections dashboard.SearchConnectionReader
+	Ping                       func(context.Context) error
+	Close                      func()
 }
 
 // Open resolves the active database backend from cfg, applies embedded migrations,
@@ -62,8 +85,9 @@ func Open(ctx context.Context, cfg config.Config, maxConnsCap int32) (*Bundle, e
 		if err != nil {
 			return nil, fmt.Errorf("open database: %w", err)
 		}
+		googleStore := sqlite.NewGoogleConnectionStore(sdb)
 		var closeOnce sync.Once
-		return &Bundle{
+		b := &Bundle{
 			Provider:          config.DBProviderSQLite,
 			Projects:          sqlite.NewProjectRepository(sdb),
 			Claims:            sqlite.NewClaimStore(sdb),
@@ -74,13 +98,26 @@ func Open(ctx context.Context, cfg config.Config, maxConnsCap int32) (*Bundle, e
 			KeywordsRepo:      sqlite.NewKeywordsRepository(sdb),
 			BacklinkSnapshots: sqlite.NewBacklinkSnapshotStore(sdb),
 			AIVisRepo:         sqlite.NewAIVisRepository(sdb),
+			GoogleConnections: googleStore,
+			GA4Connections:    googleStore,
+			IndexNowKeys:      sqlite.NewIndexNowKeyStore(sdb),
+			RankRepo:          sqlite.NewRankRepository(sdb),
+			Reports:           sqlite.NewReportRepository(sdb),
+			ReportTemplates:   sqlite.NewReportTemplateRepository(sdb),
+			Embeds:            sqlite.NewEmbedRepository(sdb),
 			Ping:              sdb.Ping,
 			Close: func() {
 				closeOnce.Do(func() {
 					_ = sdb.Close()
 				})
 			},
-		}, nil
+		}
+		probe := sqlite.NewTableProber(sdb)
+		b.DashboardAudit = sqlite.NewDashboardAuditReader(sdb)
+		b.DashboardSearchConnections = sqlite.NewDashboardSearchConnectionReader(sdb)
+		b.DashboardRank = NewDashboardRankReader(b.RankRepo, probe, time.Now)
+		b.DashboardAIVis = NewDashboardAIVisReader(b.AIVisRepo, probe, time.Now)
+		return b, nil
 
 	case config.DBProviderPostgres:
 		dsn := strings.TrimSpace(cfg.DatabaseURL)
@@ -94,8 +131,9 @@ func Open(ctx context.Context, cfg config.Config, maxConnsCap int32) (*Bundle, e
 		if err != nil {
 			return nil, sanitizeDBError(fmt.Errorf("open database pool: %w", err), dsn)
 		}
+		googleStore := postgres.NewGoogleConnectionStore(pool)
 		var closeOnce sync.Once
-		return &Bundle{
+		b := &Bundle{
 			Provider:          config.DBProviderPostgres,
 			Projects:          postgres.NewProjectRepository(pool),
 			Claims:            postgres.NewClaimStore(pool),
@@ -106,11 +144,24 @@ func Open(ctx context.Context, cfg config.Config, maxConnsCap int32) (*Bundle, e
 			KeywordsRepo:      postgres.NewKeywordsRepository(pool),
 			BacklinkSnapshots: postgres.NewBacklinkSnapshotStore(pool),
 			AIVisRepo:         postgres.NewAIVisRepository(pool),
+			GoogleConnections: googleStore,
+			GA4Connections:    googleStore,
+			IndexNowKeys:      postgres.NewIndexNowKeyStore(pool),
+			RankRepo:          postgres.NewRankRepository(pool),
+			Reports:           postgres.NewReportRepository(pool),
+			ReportTemplates:   postgres.NewReportTemplateRepository(pool),
+			Embeds:            postgres.NewEmbedRepository(pool),
 			Ping:              pool.Ping,
 			Close: func() {
 				closeOnce.Do(pool.Close)
 			},
-		}, nil
+		}
+		probe := postgres.NewTableProber(pool)
+		b.DashboardAudit = postgres.NewDashboardAuditReader(pool)
+		b.DashboardSearchConnections = postgres.NewDashboardSearchConnectionReader(pool)
+		b.DashboardRank = NewDashboardRankReader(b.RankRepo, probe, time.Now)
+		b.DashboardAIVis = NewDashboardAIVisReader(b.AIVisRepo, probe, time.Now)
+		return b, nil
 
 	default:
 		return nil, fmt.Errorf("%w: unsupported db_provider %q", domain.ErrValidation, provider)

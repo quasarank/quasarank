@@ -10,7 +10,7 @@ const MAX_MAX_PAGES = 10000;
 const MAX_EXCLUDE_PATHS = 20;
 const MAX_EXCLUDE_PATH_LENGTH = 200;
 
-export interface ExcludePathsValidation {
+interface ExcludePathsValidation {
   patterns: string[];
   error: string | null;
 }
@@ -25,7 +25,7 @@ function hasWhitespaceOrControl(pattern: string): boolean {
   return false;
 }
 
-export function validateExcludePathsText(raw: string): ExcludePathsValidation {
+function validateExcludePathsText(raw: string): ExcludePathsValidation {
   const lines = raw.split(/\r?\n/);
   const patterns: string[] = [];
   for (const line of lines) {
@@ -78,7 +78,7 @@ function hostFromUrl(rawUrl: string): string {
   }
 }
 
-export interface StartAuditModalProps {
+interface StartAuditModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;

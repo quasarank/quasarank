@@ -1,7 +1,7 @@
 import { Gauge } from 'lucide-react';
 import type { Audit, AuditLighthouseResult } from '../../lib/api';
 
-export interface LighthousePlaceholderViewProps {
+interface LighthousePlaceholderViewProps {
   audit: Audit;
   lighthouse: AuditLighthouseResult[];
 }

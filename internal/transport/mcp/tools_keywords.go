@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/quasarank/quasarank/internal/app/keywords"
+	"github.com/quasarank/quasarank/internal/app/projects"
 	"github.com/quasarank/quasarank/internal/domain"
 	"github.com/quasarank/quasarank/internal/infra/external"
 )
@@ -21,10 +22,6 @@ import (
 // services are allowed for listing; handlers require a non-nil Keywords.
 type KeywordsToolDeps struct {
 	Keywords *keywords.Service
-	// ProjectLookup, when set, validates active projects before invoking
-	// project-scoped keyword handlers. NewDefaultRegistry fills it from
-	// ProjectToolDeps.Projects.
-	ProjectLookup ProjectGetter
 }
 
 const (
@@ -67,15 +64,16 @@ var (
 )
 
 // KeywordsTools returns the Group 2 keywords tool definitions. Constructing
-// and listing them never dereferences deps.
-func KeywordsTools(deps KeywordsToolDeps) []ToolDefinition {
+// and listing them never dereferences deps or projects.
+func KeywordsTools(deps KeywordsToolDeps, projects *projects.Service) []ToolDefinition {
+	lookup := projectLookup(projects)
 	return []ToolDefinition{
-		listSavedKeywordsTool(deps),
-		removeSavedKeywordsTool(deps),
-		getSuggestedKeywordsTool(deps),
-		researchKeywordsTool(deps),
-		saveKeywordsTool(deps),
-		getKeywordMetricsTool(deps),
+		listSavedKeywordsTool(deps, lookup),
+		removeSavedKeywordsTool(deps, lookup),
+		getSuggestedKeywordsTool(deps, lookup),
+		researchKeywordsTool(deps, lookup),
+		saveKeywordsTool(deps, lookup),
+		getKeywordMetricsTool(deps, lookup),
 	}
 }
 
@@ -362,7 +360,7 @@ type listSavedKeywordsArgs struct {
 	Order     *string   `json:"order"`
 }
 
-func listSavedKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
+func listSavedKeywordsTool(deps KeywordsToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "list_saved_keywords",
 		Title: "List saved keywords",
@@ -429,7 +427,7 @@ func listSavedKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Keywords == nil {
@@ -535,7 +533,7 @@ type removeSavedKeywordsArgs struct {
 	SavedKeywordIDs []string `json:"savedKeywordIds"`
 }
 
-func removeSavedKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
+func removeSavedKeywordsTool(deps KeywordsToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "remove_saved_keywords",
 		Title: "Remove saved keywords",
@@ -575,7 +573,7 @@ func removeSavedKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Keywords == nil {
@@ -602,7 +600,7 @@ type getSuggestedKeywordsArgs struct {
 	ProjectID string `json:"projectId"`
 }
 
-func getSuggestedKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
+func getSuggestedKeywordsTool(deps KeywordsToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "get_suggested_keywords",
 		Title: "Get suggested keywords",
@@ -630,7 +628,7 @@ func getSuggestedKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Keywords == nil {
@@ -707,7 +705,7 @@ type researchKeywordsArgs struct {
 	MaxCostUSD             *float64                  `json:"maxCostUsd"`
 }
 
-func researchKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
+func researchKeywordsTool(deps KeywordsToolDeps, lookup ProjectGetter) ToolDefinition {
 	seedItem := closedOp(map[string]any{
 		"seed": map[string]any{
 			"type":        "string",
@@ -810,7 +808,7 @@ func researchKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Keywords == nil {
@@ -1056,7 +1054,7 @@ type saveKeywordsArgs struct {
 	LanguageCode *string                  `json:"languageCode"`
 }
 
-func saveKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
+func saveKeywordsTool(deps KeywordsToolDeps, lookup ProjectGetter) ToolDefinition {
 	monthlyPointSchema := closedOp(map[string]any{
 		"year":         intSchema("Calendar year (1970-2100).", 1970, 2100),
 		"month":        intSchema("Calendar month (1-12).", 1, 12),
@@ -1221,7 +1219,7 @@ func saveKeywordsTool(deps KeywordsToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Keywords == nil {
@@ -1273,7 +1271,7 @@ type getKeywordMetricsArgs struct {
 	MaxCostUSD             *float64 `json:"maxCostUsd"`
 }
 
-func getKeywordMetricsTool(deps KeywordsToolDeps) ToolDefinition {
+func getKeywordMetricsTool(deps KeywordsToolDeps, lookup ProjectGetter) ToolDefinition {
 	return ToolDefinition{
 		Name:  "get_keyword_metrics",
 		Title: "Get keyword metrics",
@@ -1349,7 +1347,7 @@ func getKeywordMetricsTool(deps KeywordsToolDeps) ToolDefinition {
 			if err := issues.Err(); err != nil {
 				return ToolOutput{}, err
 			}
-			if err := requireProject(ctx, deps.ProjectLookup, pid); err != nil {
+			if err := requireProject(ctx, lookup, pid); err != nil {
 				return ToolOutput{}, err
 			}
 			if deps.Keywords == nil {

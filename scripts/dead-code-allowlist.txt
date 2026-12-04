@@ -1,0 +1,22 @@
+internal/infra/external:WithBudgetClock  # test seam
+internal/infra/external:WithDataForSEOClock  # test seam
+internal/infra/external:WithLLMClock  # test seam
+internal/infra/external:WithLLMConcurrency  # test seam
+internal/infra/filecache:WithClock  # test seam
+internal/infra/netguard:WithResolver  # test seam
+internal/infra/netguard:WithDialContext  # test seam
+internal/infra/netguard:NewTestClientAllowLoopback  # test seam
+internal/infra/netguard:WithTestTLSConfig  # test seam
+internal/infra/sqlite:MigrateDownTo  # test seam
+internal/infra/postgres:MigrateDownTo  # test seam
+internal/infra/postgres:AcquireTestDBLock  # test seam
+internal/transport/http:Server.Handler  # test seam
+internal/app/scrape:WithFetchTimeout  # test seam
+internal/testutil/...:*  # test seam
+internal/archtest/...:*  # test seam
+internal/app/audit/badseotest/...:*  # test seam
+internal/infra/external:WithProductConcurrency  # consumed by plan
+internal/infra/external:WithSandboxBaseURL  # consumed by plan
+internal/app/opportunities:WithClock  # test seam
+internal/app/context:WithLogger  # test seam
+internal/transport/mcp:WithInjectedProjectID  # owner-kept

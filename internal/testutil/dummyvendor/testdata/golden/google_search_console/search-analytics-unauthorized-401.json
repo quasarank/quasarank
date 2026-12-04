@@ -1,0 +1,16 @@
+{
+  "vendor": "google_search_console",
+  "name": "search-analytics-unauthorized-401",
+  "provenance": "Search Console API v3 / URL Inspection API v1 reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/webmasters/v3/sites/sc-domain:example.com/searchAnalytics/query",
+    "headers": {"Authorization": "Bearer *", "Content-Type": "application/json", "Accept": "application/json"},
+    "json_fields": ["startDate", "endDate", "dimensions", "type", "rowLimit", "startRow", "dataState"]
+  },
+  "response": {
+    "status": 401,
+    "headers": {"Content-Type": "application/json", "WWW-Authenticate": "Bearer realm=\"example.com\", error=\"invalid_token\""},
+    "body": {"error":{"code":401,"message":"Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.","status":"UNAUTHENTICATED","errors":[{"message":"Invalid Credentials","domain":"global","reason":"authError","location":"Authorization","locationType":"header"}]}}
+  }
+}

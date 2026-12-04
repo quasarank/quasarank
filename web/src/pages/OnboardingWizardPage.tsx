@@ -801,8 +801,8 @@ export function OnboardingWizardPage() {
       <header className="mb-6">
         <h1 className="text-xl font-semibold text-slate-900">Set up your project</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Configure your B2B SaaS site identity and target market, preview up to 5 pages locally, and
-          initialize your B2B SaaS SEO &amp; GEO Project Context.
+          Configure your site identity and target market, preview up to 5 pages locally, and
+          initialize your SEO &amp; GEO Project Context.
         </p>
       </header>
 
@@ -1083,7 +1083,7 @@ export function OnboardingWizardPage() {
             >
               <div className="flex items-center gap-2.5 text-sm font-medium text-indigo-950">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" aria-hidden="true" />
-                <span>Researching website and verifying B2B competitors...</span>
+                <span>Researching website and verifying direct competitors...</span>
               </div>
               <ol className="space-y-1.5 pl-6 text-xs text-indigo-900">
                 {AI_RESEARCH_STAGES.map((stage) => (
@@ -1380,7 +1380,7 @@ export function OnboardingWizardPage() {
               rows={5}
               value={businessOverview}
               onChange={(event) => setBusinessOverview(event.target.value)}
-              placeholder="Summarize your B2B product, target buyers, positioning, and SEO/GEO priorities..."
+              placeholder="Summarize your products or services, target buyers, positioning, and SEO/GEO priorities..."
               className={[
                 'mt-1.5 block w-full rounded-lg border px-3 py-2 text-sm text-slate-900 shadow-xs focus:outline-none',
                 overviewOverLimit

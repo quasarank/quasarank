@@ -37,9 +37,9 @@ type ToolDefinition struct {
 	OutputSchema      json.RawMessage  // Open JSON Schema object (never additionalProperties:false)
 	Group             string           // One of the 11 canonical group slugs
 	RequiresProjectID bool             // True when tool takes projectId and scopes to one project
-	IsWidget          bool             // True ONLY for show_serp_results and show_search_console_performance (30/50)
+	IsWidget          bool             // True ONLY for show_serp_results and show_search_console_performance
 	IsWrite           bool             // True when tool mutates local state or triggers paid/external work
-	WidgetSource      bool             // True for get_serp_results and get_search_console_performance (activated in 30/50)
+	WidgetSource      bool             // True for get_serp_results and get_search_console_performance
 	Annotations       *ToolAnnotations // Published to MCP clients in tools/list
 	Meta              map[string]any   // Optional tool-level _meta (e.g. ui.resourceUri for widgets)
 	Handler           ToolFunc         // Service-backed execution handler
@@ -50,7 +50,7 @@ type ToolOutput struct {
 	Text              string         // Human/model-readable summary/table (capped at 40,000 chars)
 	StructuredContent any            // Typed JSON-serializable payload matching OutputSchema
 	IsError           bool           // True for model-recoverable domain/validation errors
-	WidgetResourceURI string         // Non-empty ("ui://quasarank/research-v1.html") for widget tools in 30/50
+	WidgetResourceURI string         // Non-empty ("ui://quasarank/research-v1.html") for widget tools
 	Meta              map[string]any // Optional _meta entries (projectId, url, quasarankWidget)
 }
 
@@ -81,15 +81,20 @@ var widgetToolNames = []string{"show_serp_results", "show_search_console_perform
 
 // CallerInfo carries per-call attribution metadata.
 type CallerInfo struct {
-	Source       string // "mcp_stdio" | "mcp_http" | "sam"
+	Source       string // SourceStdio, SourceHTTP or SourceSAM
 	ClientLabel  string
 	BaseURL      string
 	SupportsApps bool
 }
 
+// IsSAM reports whether the call comes from the SAM conversational agent.
+func (c CallerInfo) IsSAM() bool {
+	return c.Source == SourceSAM
+}
+
 // Author returns the project-context author recorded for writes by this caller.
 func (c CallerInfo) Author() string {
-	if c.Source == "sam" {
+	if c.IsSAM() {
 		return projctx.AuthorSAM
 	}
 	return projctx.AuthorMCP
@@ -137,39 +142,49 @@ type ToolDeps struct {
 	BacklinksToolDeps
 	DomainSerpToolDeps
 	AIVisToolDeps
+	RankToolDeps
+	GSCToolDeps
+	GA4ToolDeps
+	IndexNowToolDeps
+	ReportsToolDeps
 	Widgets *WidgetStore
 	Logger  *slog.Logger
+	// FallbackBaseURL is the absolute base (for example http://127.0.0.1:7810)
+	// used for links such as the Search Console connectUrl and the GA4
+	// actionUrl when a call carries no CallerInfo.BaseURL.
+	FallbackBaseURL string
 }
+
+// defaultRegistryCapacity is the number of tools NewDefaultRegistry registers.
+const defaultRegistryCapacity = 77
 
 // NewDefaultRegistry registers every implemented tool across the projects,
 // keywords, domain_serp (backlinks, domain overview/suggestions, SERP results,
-// SERP locations, SERP competitors), ai_visibility, and site_audit groups.
-// When ProjectLookup is unset on a tool group it falls back to
-// ProjectToolDeps.Projects so unknown project IDs return not_found consistently.
+// SERP locations, SERP competitors, ranked keywords), ai_visibility,
+// rank_tracking, gsc, ga4, site_audit, indexnow, reports, and widgets groups
+// (the widgets are listed only for MCP Apps callers). Every project-scoped
+// group takes ProjectToolDeps.Projects through its constructor so unknown
+// project IDs return not_found consistently.
 func NewDefaultRegistry(deps ToolDeps) (*Registry, error) {
-	audits := deps.AuditToolDeps
-	if audits.ProjectLookup == nil && deps.Projects != nil {
-		audits.ProjectLookup = deps.Projects
-	}
-	kw := deps.KeywordsToolDeps
-	if kw.ProjectLookup == nil && deps.Projects != nil {
-		kw.ProjectLookup = deps.Projects
-	}
-	bl := deps.BacklinksToolDeps
-	if bl.ProjectLookup == nil && deps.Projects != nil {
-		bl.ProjectLookup = deps.Projects
-	}
-	ds := deps.DomainSerpToolDeps
-	if ds.ProjectLookup == nil && deps.Projects != nil {
-		ds.ProjectLookup = deps.Projects
-	}
-	defs := make([]ToolDefinition, 0, 42)
+	gscDeps := deps.GSCToolDeps
+	gscDeps.fallbackBaseURL = deps.FallbackBaseURL
+	ga4Deps := deps.GA4ToolDeps
+	ga4Deps.fallbackBaseURL = deps.FallbackBaseURL
+	reportDeps := deps.ReportsToolDeps
+	reportDeps.fallbackBaseURL = deps.FallbackBaseURL
+	defs := make([]ToolDefinition, 0, defaultRegistryCapacity)
 	defs = append(defs, ProjectTools(deps.ProjectToolDeps)...)
-	defs = append(defs, KeywordsTools(kw)...)
-	defs = append(defs, AuditTools(audits)...)
-	defs = append(defs, BacklinksTools(bl)...)
-	defs = append(defs, DomainSerpTools(ds)...)
+	defs = append(defs, KeywordsTools(deps.KeywordsToolDeps, deps.Projects)...)
+	defs = append(defs, AuditTools(deps.AuditToolDeps, deps.Projects)...)
+	defs = append(defs, BacklinksTools(deps.BacklinksToolDeps, deps.Projects)...)
+	defs = append(defs, DomainSerpTools(deps.DomainSerpToolDeps, deps.Projects)...)
 	defs = append(defs, AIVisTools(deps.AIVisToolDeps)...)
+	defs = append(defs, RankTools(deps.RankToolDeps, deps.Projects)...)
+	defs = append(defs, GSCTools(gscDeps, deps.Projects)...)
+	defs = append(defs, GA4Tools(ga4Deps, deps.Projects)...)
+	defs = append(defs, IndexNowTools(deps.IndexNowToolDeps, deps.Projects)...)
+	defs = append(defs, ReportTools(reportDeps, deps.Projects)...)
+	defs = append(defs, WidgetTools(deps.Widgets)...)
 	return NewRegistry(RegistryOptions{Logger: deps.Logger, Widgets: deps.Widgets}, defs...)
 }
 

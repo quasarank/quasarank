@@ -9,10 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -253,9 +250,9 @@ func cloneSerpTaskGetCassette(t *testing.T, taskID string) dummyvendor.Cassette 
 }
 
 func TestDomainSerpTools_Group3Complete7of7SchemasAnnotationsAndSAMStripping(t *testing.T) {
-	defs := DomainSerpTools(DomainSerpToolDeps{})
-	if len(defs) != 5 {
-		t.Fatalf("DomainSerpTools returned %d defs, want 5", len(defs))
+	defs := DomainSerpTools(DomainSerpToolDeps{}, nil)
+	if len(defs) != 6 {
+		t.Fatalf("DomainSerpTools returned %d defs, want 6", len(defs))
 	}
 
 	reg, err := NewDefaultRegistry(ToolDeps{Logger: slog.New(slog.DiscardHandler)})
@@ -263,7 +260,7 @@ func TestDomainSerpTools_Group3Complete7of7SchemasAnnotationsAndSAMStripping(t *
 		t.Fatalf("NewDefaultRegistry(nil services): %v", err)
 	}
 
-	// Wave-safe assertion: exact 7/7 tools in domain_serp without hardcoding a global tool count.
+	// Exact 8/8 tools in domain_serp without hardcoding a global tool count.
 	group3 := reg.List(ListOptions{Groups: []string{"domain_serp"}, IncludeWidgets: true})
 	wantGroup3 := []string{
 		"find_serp_competitors",
@@ -271,11 +268,12 @@ func TestDomainSerpTools_Group3Complete7of7SchemasAnnotationsAndSAMStripping(t *
 		"get_backlinks_profile",
 		"get_domain_keyword_suggestions",
 		"get_domain_overview",
+		"get_ranked_keywords",
 		"get_serp_results",
 		"search_serp_locations",
 	}
 	if got := defNames(group3); !slices.Equal(got, wantGroup3) {
-		t.Fatalf("domain_serp tools = %v, want exact 7/7 %v", got, wantGroup3)
+		t.Fatalf("domain_serp tools = %v, want exact 8/8 %v", got, wantGroup3)
 	}
 
 	type expectSpec struct {
@@ -286,6 +284,7 @@ func TestDomainSerpTools_Group3Complete7of7SchemasAnnotationsAndSAMStripping(t *
 	specs := map[string]expectSpec{
 		"get_domain_overview":            {proj: true, write: true, ro: false, d: false, ow: true, freeNoCredit: false},
 		"get_domain_keyword_suggestions": {proj: true, write: true, ro: false, d: false, ow: true, freeNoCredit: false},
+		"get_ranked_keywords":            {proj: true, write: true, ro: false, d: false, ow: true, freeNoCredit: false},
 		"get_serp_results":               {proj: true, write: true, ro: false, d: false, ow: true, freeNoCredit: false},
 		"search_serp_locations":          {proj: false, write: false, ro: true, d: false, ow: false, freeNoCredit: true},
 		"find_serp_competitors":          {proj: true, write: true, ro: false, d: false, ow: true, freeNoCredit: false},
@@ -301,9 +300,10 @@ func TestDomainSerpTools_Group3Complete7of7SchemasAnnotationsAndSAMStripping(t *
 		if def.Group != "domain_serp" {
 			t.Errorf("%s: Group = %q, want domain_serp", def.Name, def.Group)
 		}
-		if def.RequiresProjectID != want.proj || def.IsWrite != want.write || def.IsWidget || def.WidgetSource {
-			t.Errorf("%s: flags = {RequiresProjectID:%v IsWrite:%v IsWidget:%v WidgetSource:%v}, want {RequiresProjectID:%v IsWrite:%v IsWidget:false WidgetSource:false}",
-				def.Name, def.RequiresProjectID, def.IsWrite, def.IsWidget, def.WidgetSource, want.proj, want.write)
+		wantSource := def.Name == "get_serp_results"
+		if def.RequiresProjectID != want.proj || def.IsWrite != want.write || def.IsWidget || def.WidgetSource != wantSource {
+			t.Errorf("%s: flags = {RequiresProjectID:%v IsWrite:%v IsWidget:%v WidgetSource:%v}, want {RequiresProjectID:%v IsWrite:%v IsWidget:false WidgetSource:%v}",
+				def.Name, def.RequiresProjectID, def.IsWrite, def.IsWidget, def.WidgetSource, want.proj, want.write, wantSource)
 		}
 		wantAnn := ToolAnnotations{ReadOnlyHint: want.ro, DestructiveHint: want.d, OpenWorldHint: want.ow}
 		if def.Annotations == nil || *def.Annotations != wantAnn {
@@ -333,14 +333,20 @@ func TestDomainSerpTools_Group3Complete7of7SchemasAnnotationsAndSAMStripping(t *
 		assertNoSnakeCaseKeys(t, def.Name+" output schema properties", schemaObject(t, def.OutputSchema)["properties"])
 	}
 
-	// Verify get_serp_results specifically keeps WidgetSource == false, omits resultId,
-	// and declares additionalProperties: false on nested queries.items.
+	// Verify get_serp_results is a widget source whose resultId is declared
+	// only on the MCP Apps output schema, and declares additionalProperties:
+	// false on nested queries.items.
 	serpDef := findDef(t, group3, "get_serp_results")
-	if serpDef.WidgetSource {
-		t.Fatal("get_serp_results must keep WidgetSource == false in Closed Loop 2")
+	if !serpDef.WidgetSource {
+		t.Fatal("get_serp_results must set WidgetSource == true")
 	}
-	if strings.Contains(string(serpDef.OutputSchema), "resultId") {
-		t.Fatalf("get_serp_results OutputSchema must omit resultId in Closed Loop 2: %s", serpDef.OutputSchema)
+	appsProps, _ := schemaObject(t, serpDef.OutputSchema)["properties"].(map[string]any)
+	if !reflect.DeepEqual(appsProps["resultId"], map[string]any{"type": "string"}) {
+		t.Fatalf("get_serp_results Apps OutputSchema resultId = %v, want {type:string}: %s", appsProps["resultId"], serpDef.OutputSchema)
+	}
+	plainSerp := findDef(t, reg.List(ListOptions{Groups: []string{"domain_serp"}}), "get_serp_results")
+	if strings.Contains(string(plainSerp.OutputSchema), "resultId") {
+		t.Fatalf("get_serp_results plain OutputSchema must omit resultId: %s", plainSerp.OutputSchema)
 	}
 	serpProps := schemaObject(t, serpDef.InputSchema)["properties"].(map[string]any)
 	queriesSchema, ok := serpProps["queries"].(map[string]any)
@@ -361,6 +367,7 @@ func TestDomainSerpTools_Group3Complete7of7SchemasAnnotationsAndSAMStripping(t *
 		"get_domain_keyword_suggestions",
 		"get_serp_results",
 		"find_serp_competitors",
+		"get_ranked_keywords",
 	} {
 		def := findDef(t, samGroup3, name)
 		inObj := schemaObject(t, def.InputSchema)
@@ -901,7 +908,7 @@ func TestDomainSerpTools_ExecutionAndErrorMapping(t *testing.T) {
 	})
 }
 
-func TestDomainSerpTools_GetSerpResults_NoResultIDAndFaultIsolation(t *testing.T) {
+func TestDomainSerpTools_GetSerpResults_ResultIDAppsOnlyAndFaultIsolation(t *testing.T) {
 	f := newDomainSerpToolsFixture(t, nil)
 
 	// Enqueue golden 3-read task_post + 3 task_get for Query 1 ("b2b crm software", desktop).
@@ -920,18 +927,34 @@ func TestDomainSerpTools_GetSerpResults_NoResultIDAndFaultIsolation(t *testing.T
 		BaseURL:      projectToolsBaseURL,
 		SupportsApps: true,
 	})
+	plainCtx := WithCaller(context.Background(), CallerInfo{Source: SourceHTTP, BaseURL: projectToolsBaseURL})
 	pid := f.project.ID.String()
+	singleArgs := fmt.Sprintf(`{"projectId":%q,"queries":[{"keyword":"b2b crm software","device":"desktop"}],"depth":10}`, pid)
 
-	// Step 1: Cold single-query call warms Query 1 in serp-reads and proves no resultId is emitted.
-	warmOut := f.invokeOK(t, appsCtx, "get_serp_results", fmt.Sprintf(
-		`{"projectId":%q,"queries":[{"keyword":"b2b crm software","device":"desktop"}],"depth":10}`, pid))
+	// Step 1: Cold single-query call warms Query 1 in serp-reads; the Apps
+	// caller gets a resultId in StructuredContent and a hint in Text.
+	warmOut := f.invokeOK(t, appsCtx, "get_serp_results", singleArgs)
 	warmSC := wireMap(t, warmOut.StructuredContent)
 	assertNoSnakeCaseKeys(t, "get_serp_results single output", warmSC)
-	if _, hasResultID := warmSC["resultId"]; hasResultID {
-		t.Fatalf("get_serp_results StructuredContent must NOT contain resultId: %v", warmSC)
+	warmRID, _ := warmSC["resultId"].(string)
+	if _, err := uuid.Parse(warmRID); err != nil {
+		t.Fatalf("get_serp_results Apps StructuredContent resultId = %v, want a UUID: %v", warmSC["resultId"], warmSC)
 	}
-	if strings.Contains(warmOut.Text, "resultId") {
-		t.Fatalf("get_serp_results Text must NOT mention resultId: %q", warmOut.Text)
+	if !strings.Contains(warmOut.Text, "resultId: "+warmRID) {
+		t.Fatalf("get_serp_results Apps Text must name the resultId: %q", warmOut.Text)
+	}
+
+	// Step 1b: A plain caller on the now-warm query gets no resultId anywhere.
+	plainOut := f.invokeOK(t, plainCtx, "get_serp_results", singleArgs)
+	plainSC := wireMap(t, plainOut.StructuredContent)
+	plainKeys := map[string]bool{}
+	wireKeys(plainSC, plainKeys)
+	if plainKeys["resultId"] || strings.Contains(plainOut.Text, "resultId") {
+		t.Fatalf("get_serp_results plain output must NOT carry resultId: %v / %q", plainSC, plainOut.Text)
+	}
+	plainDef := findDef(t, f.reg.List(ListOptions{}), "get_serp_results")
+	if err := resolveDraft202012(t, "get_serp_results plain output", plainDef.OutputSchema).Validate(plainSC); err != nil {
+		t.Fatalf("plain structuredContent failed the plain OutputSchema: %v", err)
 	}
 
 	// Step 2: 2-query heterogeneous batch — Query 1 (warm desktop) completes, Query 2 (cold mobile) fails with 502.
@@ -956,14 +979,13 @@ func TestDomainSerpTools_GetSerpResults_NoResultIDAndFaultIsolation(t *testing.T
 		t.Fatalf("structuredContent failed OutputSchema validation: %v", err)
 	}
 
-	// WidgetSource == false: never emit resultId in StructuredContent (at any depth) or Text.
-	allKeys := map[string]bool{}
-	wireKeys(sc, allKeys)
-	if allKeys["resultId"] {
-		t.Fatalf("get_serp_results StructuredContent unexpectedly contained resultId: %v", sc)
+	// WidgetSource == true: the Apps caller gets a fresh top-level resultId.
+	batchRID, _ := sc["resultId"].(string)
+	if _, err := uuid.Parse(batchRID); err != nil || batchRID == warmRID {
+		t.Fatalf("get_serp_results batch resultId = %v, want a new UUID", sc["resultId"])
 	}
-	if strings.Contains(out.Text, "resultId") {
-		t.Fatalf("get_serp_results Text unexpectedly mentioned resultId: %q", out.Text)
+	if !strings.Contains(out.Text, "resultId: "+batchRID) {
+		t.Fatalf("get_serp_results batch Text must name the resultId: %q", out.Text)
 	}
 
 	results, ok := sc["results"].([]any)
@@ -1243,269 +1265,118 @@ func TestDomainSerpTools_StdioAndHTTPTransportParity(t *testing.T) {
 	srv.AssertPositiveCallBudget(t, 3)
 }
 
-func TestStagedLoop2SEOSkills_CompleteAndClean(t *testing.T) {
-	root := pluginsRoot(t)
-	reg, err := NewDefaultRegistry(ToolDeps{Logger: slog.New(slog.DiscardHandler)})
-	if err != nil {
-		t.Fatalf("NewDefaultRegistry: %v", err)
+// rankedKeywordsRequest decodes the single ranked_keywords task of vendor call i.
+func rankedKeywordsRequest(t *testing.T, f *domainSerpToolsFixture, i int) map[string]any {
+	t.Helper()
+	calls := f.srv.Calls()
+	if i >= len(calls) {
+		t.Fatalf("vendor call %d missing: %d calls", i, len(calls))
 	}
-	registered := make(map[string]bool)
-	for _, def := range reg.List(ListOptions{IncludeWidgets: true}) {
-		registered[def.Name] = true
+	var tasks []map[string]any
+	if err := json.Unmarshal(calls[i].Body, &tasks); err != nil || len(tasks) != 1 {
+		t.Fatalf("ranked_keywords body = %s (%v)", calls[i].Body, err)
 	}
+	return tasks[0]
+}
 
-	allLoop2Skills := []string{
-		"seo-audit",
-		"seo-project-setup",
-		"seo-coach",
-		"keyword-research",
-		"keyword-clustering",
-		"competitive-landscape",
-		"competitor-analysis",
-		"link-prospecting",
-	}
-
-	for _, slug := range allLoop2Skills {
-		path := filepath.Join(root, "skills", slug, "SKILL.md")
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Errorf("skills/%s/SKILL.md missing: %v", slug, err)
-			continue
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			t.Errorf("skills/%s/SKILL.md must be a regular non-symlink file, got mode %v", slug, info.Mode())
-		}
+func TestDomainSerpTools_GetRankedKeywordsMapping(t *testing.T) {
+	f := newDomainSerpToolsFixture(t, nil)
+	pid := f.project.ID.String()
+	def := findDef(t, f.reg.List(ListOptions{}), "get_ranked_keywords")
+	if !strings.Contains(def.Description, `"subfolder"`) || !strings.Contains(def.Description, "exact_url") {
+		t.Fatalf("description must document the subfolder default for non-root paths: %q", def.Description)
 	}
 
-	readSkill := func(t *testing.T, slug string) (string, bool) {
-		t.Helper()
-		path := filepath.Join(root, "skills", slug, "SKILL.md")
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Errorf("read skills/%s/SKILL.md: %v", slug, err)
-			return "", false
+	f.srv.Enqueue(dummyvendor.Load(t, "dataforseo_v3", "labs-ranked-keywords-200"))
+	out := f.invokeOK(t, mcpCallerCtx(), "get_ranked_keywords", fmt.Sprintf(`{"projectId":%q,"target":"example.com"}`, pid))
+	sc := wireMap(t, out.StructuredContent)
+	assertNoSnakeCaseKeys(t, "get_ranked_keywords output", sc)
+	if err := resolveDraft202012(t, "get_ranked_keywords output", def.OutputSchema).Validate(sc); err != nil {
+		t.Fatalf("structuredContent failed OutputSchema validation: %v", err)
+	}
+	if strings.Contains(fmt.Sprint(sc), "projectId") {
+		t.Fatalf("structuredContent carries projectId: %v", sc)
+	}
+	for _, key := range []string{"page", "pageSize"} {
+		if _, ok := sc[key]; ok {
+			t.Errorf("structuredContent carries the UI pagination key %s: %v", key, sc)
 		}
-		return string(data), true
+	}
+	if sc["limit"] != float64(50) || sc["offset"] != float64(0) || sc["domain"] != "example.com" || sc["scope"] != "subdomains" || sc["cacheHit"] != false {
+		t.Fatalf("default envelope = %v", sc)
+	}
+	rows := arrayAt(t, "keywords", sc["keywords"])
+	if len(rows) != 2 {
+		t.Fatalf("keywords = %v", rows)
+	}
+	row0 := objectAt(t, "row0", rows[0])
+	if _, ok := row0["trafficEstimate"]; !ok {
+		t.Fatalf("row lacks trafficEstimate: %v", row0)
+	}
+	if _, ok := row0["traffic"]; ok {
+		t.Fatalf("row carries the service traffic key: %v", row0)
+	}
+	if out.Meta["projectId"] != pid {
+		t.Fatalf("Meta = %v", out.Meta)
+	}
+	body := rankedKeywordsRequest(t, f, 0)
+	if got := anyStrings(body["item_types"]); !slices.Equal(got, []string{"organic", "paid"}) {
+		t.Fatalf("default item_types = %v, want [organic paid]", got)
+	}
+	if got := anyStrings(body["order_by"]); !slices.Equal(got, []string{"keyword_data.keyword_info.search_volume,desc"}) {
+		t.Fatalf("default order_by = %v, want search volume", got)
+	}
+	if body["limit"] != float64(50) || body["offset"] != float64(0) || body["location_code"] != float64(2840) {
+		t.Fatalf("default body = %v", body)
 	}
 
-	forbiddenLoop3 := []string{
-		"seo-report",
-		"save_report",
-		"get_search_console_performance",
-		"get_ranked_keywords",
+	f.srv.Enqueue(dummyvendor.Load(t, "dataforseo_v3", "labs-ranked-keywords-200"))
+	mapped := f.invokeOK(t, mcpCallerCtx(), "get_ranked_keywords", fmt.Sprintf(
+		`{"projectId":%q,"target":"example.com","market":"UK","includeSubdomains":false,"limit":25,"offset":50,"sortBy":"traffic_estimate","resultTypes":["organic"],"minSearchVolume":10,"maxRank":20,"excludeBrandTerms":["acme"]}`, pid))
+	msc := wireMap(t, mapped.StructuredContent)
+	if msc["limit"] != float64(25) || msc["offset"] != float64(50) || msc["scope"] != "domain" {
+		t.Fatalf("mapped envelope = %v", msc)
 	}
-	forbiddenURLs := []string{
-		"http" + "://",
-		"https" + "://",
-		"quasarank" + ".com",
-		"quasarank" + ".cn",
+	body = rankedKeywordsRequest(t, f, 1)
+	if body["location_code"] != float64(2826) || body["limit"] != float64(25) || body["offset"] != float64(50) {
+		t.Fatalf("mapped body = %v", body)
 	}
-	forbiddenRoot := "/opt/" + "01-prod/"
-	aeoWordPattern := regexp.MustCompile(`(?i)\baeo\b`)
-
-	// Verify seo-project-setup references find_serp_competitors and stays clean.
-	t.Run("seo-project-setup", func(t *testing.T) {
-		text, ok := readSkill(t, "seo-project-setup")
-		if !ok {
-			return
+	if got := anyStrings(body["order_by"]); !slices.Equal(got, []string{"ranked_serp_element.serp_item.etv,desc"}) {
+		t.Fatalf("traffic_estimate order_by = %v", got)
+	}
+	if got := anyStrings(body["item_types"]); !slices.Equal(got, []string{"organic"}) {
+		t.Fatalf("item_types = %v", got)
+	}
+	if _, ok := body["include_subdomains"]; ok {
+		t.Fatalf("body carries include_subdomains: %v", body)
+	}
+	filters, _ := json.Marshal(body["filters"])
+	for _, want := range []string{"keyword_data.keyword_info.search_volume", "ranked_serp_element.serp_item.rank_absolute", "acme"} {
+		if !strings.Contains(string(filters), want) {
+			t.Errorf("filters %s lack %q", filters, want)
 		}
-		fm, err := parseSkillFrontmatter(text)
-		if err != nil {
-			t.Errorf("seo-project-setup frontmatter: %v", err)
-		} else {
-			if fm.Name != "seo-project-setup" {
-				t.Errorf("seo-project-setup frontmatter name = %q, want %q", fm.Name, "seo-project-setup")
-			}
-			if strings.TrimSpace(fm.Description) == "" {
-				t.Error("seo-project-setup frontmatter description is empty")
-			}
-		}
-		tools := extractToolIdentifiers(text)
-		for _, tool := range tools {
-			if !registered[tool] {
-				t.Errorf("seo-project-setup references unregistered tool %q", tool)
-			}
-		}
-		if !slices.Contains(tools, "find_serp_competitors") {
-			t.Errorf("seo-project-setup/SKILL.md must reference `find_serp_competitors` (found tools: %v)", tools)
-		}
-		lower := strings.ToLower(text)
-		for _, bad := range forbiddenLoop3 {
-			if strings.Contains(lower, bad) {
-				t.Errorf("seo-project-setup/SKILL.md must not reference Loop 3 token %q", bad)
-			}
-		}
-		for _, badURL := range forbiddenURLs {
-			if strings.Contains(lower, badURL) {
-				t.Errorf("seo-project-setup/SKILL.md must not contain URL or cloud domain %q", badURL)
-			}
-		}
-		for _, host := range hostedDomains {
-			if strings.Contains(lower, host) {
-				t.Errorf("seo-project-setup/SKILL.md must not reference hosted domain %q", host)
-			}
-		}
-		for _, phrase := range bannedB2CPhrases {
-			if strings.Contains(lower, phrase) {
-				t.Errorf("seo-project-setup/SKILL.md must not contain banned B2C phrase %q", phrase)
-			}
-		}
-		if aeoWordPattern.MatchString(text) {
-			t.Error("seo-project-setup/SKILL.md must use GEO, never AEO")
-		}
-		if strings.ContainsFunc(text, isEmojiRune) {
-			t.Error("seo-project-setup/SKILL.md must not contain emoji")
-		}
-		if strings.Contains(text, forbiddenRoot) {
-			t.Error("seo-project-setup/SKILL.md must not contain internal host path")
-		}
-	})
-
-	canonicalHeadings := []string{
-		"**Verdict**",
-		"**The moves**",
-		"**Facts**",
-		"**Do this**",
-		"**Why**",
-		"**How this report was made**",
 	}
 
-	requiredToolsBySkill := map[string][]string{
-		"keyword-research": {
-			"list_projects",
-			"get_project_context",
-			"update_project_context",
-			"get_suggested_keywords",
-			"list_saved_keywords",
-			"research_keywords",
-			"get_keyword_metrics",
-			"get_serp_results",
-			"search_serp_locations",
-			"save_keywords",
-		},
-		"keyword-clustering": {
-			"list_projects",
-			"get_project_context",
-			"update_project_context",
-			"list_saved_keywords",
-			"research_keywords",
-			"get_serp_results",
-			"save_keywords",
-		},
-		"competitive-landscape": {
-			"list_projects",
-			"get_project_context",
-			"update_project_context",
-			"find_serp_competitors",
-			"get_domain_overview",
-			"get_domain_keyword_suggestions",
-			"get_backlinks_overview",
-			"get_serp_results",
-			"get_keyword_metrics",
-			"research_keywords",
-		},
-		"competitor-analysis": {
-			"list_projects",
-			"get_project_context",
-			"update_project_context",
-			"get_domain_overview",
-			"get_domain_keyword_suggestions",
-			"get_backlinks_overview",
-			"get_backlinks_profile",
-			"find_serp_competitors",
-			"get_serp_results",
-			"research_keywords",
-		},
-		"link-prospecting": {
-			"list_projects",
-			"get_project_context",
-			"update_project_context",
-			"get_domain_overview",
-			"get_backlinks_overview",
-			"get_backlinks_profile",
-			"find_serp_competitors",
-			"get_serp_results",
-			"research_keywords",
-		},
+	f.srv.Enqueue(dummyvendor.Load(t, "dataforseo_v3", "labs-ranked-keywords-200"))
+	f.invokeOK(t, mcpCallerCtx(), "get_ranked_keywords", fmt.Sprintf(`{"projectId":%q,"target":"example.com","sortBy":"rank"}`, pid))
+	if got := anyStrings(rankedKeywordsRequest(t, f, 2)["order_by"]); !slices.Equal(got, []string{"ranked_serp_element.serp_item.rank_absolute,asc"}) {
+		t.Fatalf("rank order_by = %v", got)
 	}
 
-	stagedLoop2NewSkills := []string{
-		"keyword-research",
-		"keyword-clustering",
-		"competitive-landscape",
-		"competitor-analysis",
-		"link-prospecting",
+	conflict := f.invoke(t, mcpCallerCtx(), "get_ranked_keywords", fmt.Sprintf(`{"projectId":%q,"target":"example.com","market":"DE","locationCode":2840}`, pid))
+	if code := errorCode(t, conflict); code != "validation_error" {
+		t.Fatalf("market/locationCode conflict code = %q (%s)", code, conflict.Text)
 	}
-
-	for _, slug := range stagedLoop2NewSkills {
-		t.Run(slug, func(t *testing.T) {
-			text, ok := readSkill(t, slug)
-			if !ok {
-				return
-			}
-			fm, err := parseSkillFrontmatter(text)
-			if err != nil {
-				t.Errorf("%s frontmatter: %v", slug, err)
-			} else {
-				if fm.Name != slug {
-					t.Errorf("%s frontmatter name = %q, want %q", slug, fm.Name, slug)
-				}
-				if strings.TrimSpace(fm.Description) == "" {
-					t.Errorf("%s frontmatter description is empty", slug)
-				}
-			}
-
-			for _, heading := range canonicalHeadings {
-				if !strings.Contains(text, heading) {
-					t.Errorf("skills/%s/SKILL.md missing canonical report label %q", slug, heading)
-				}
-			}
-			if !strings.Contains(text, "`pick`") {
-				t.Errorf("skills/%s/SKILL.md must document marking `pick` rows first in supporting data tables", slug)
-			}
-
-			lower := strings.ToLower(text)
-			for _, bad := range forbiddenLoop3 {
-				if strings.Contains(lower, bad) {
-					t.Errorf("skills/%s/SKILL.md must not reference Loop 3 token %q", slug, bad)
-				}
-			}
-			for _, badURL := range forbiddenURLs {
-				if strings.Contains(lower, badURL) {
-					t.Errorf("skills/%s/SKILL.md must not contain URL or cloud domain %q", slug, badURL)
-				}
-			}
-			for _, host := range hostedDomains {
-				if strings.Contains(lower, host) {
-					t.Errorf("skills/%s/SKILL.md must not reference hosted domain %q", slug, host)
-				}
-			}
-			for _, phrase := range bannedB2CPhrases {
-				if strings.Contains(lower, phrase) {
-					t.Errorf("skills/%s/SKILL.md must not contain banned B2C phrase %q", slug, phrase)
-				}
-			}
-			if aeoWordPattern.MatchString(text) {
-				t.Errorf("skills/%s/SKILL.md must use GEO, never AEO", slug)
-			}
-			if strings.ContainsFunc(text, isEmojiRune) {
-				t.Errorf("skills/%s/SKILL.md must not contain emoji", slug)
-			}
-			if strings.Contains(text, forbiddenRoot) {
-				t.Errorf("skills/%s/SKILL.md must not contain internal host path", slug)
-			}
-
-			extracted := extractToolIdentifiers(text)
-			for _, name := range extracted {
-				if !registered[name] {
-					t.Errorf("skills/%s/SKILL.md references unregistered tool %q", slug, name)
-				}
-			}
-			for _, reqTool := range requiredToolsBySkill[slug] {
-				if !slices.Contains(extracted, reqTool) {
-					t.Errorf("skills/%s/SKILL.md missing required tool `%s` (found: %v)", slug, reqTool, extracted)
-				}
-			}
-		})
+	for _, bad := range []string{
+		`"limit":101`, `"offset":1001`, `"maxRank":0`, `"minSearchVolume":-1`, `"market":"USA"`, `"sortBy":"volume"`,
+		`"resultTypes":[]`, `"excludeBrandTerms":["a","b","c","d","e","f","g","h","i","j","k"]`,
+	} {
+		out := f.invoke(t, mcpCallerCtx(), "get_ranked_keywords", fmt.Sprintf(`{"projectId":%q,"target":"example.com",%s}`, pid, bad))
+		if code := errorCode(t, out); code != "input_validation" {
+			t.Errorf("%s: code = %q, want input_validation", bad, code)
+		}
+	}
+	if n := len(f.srv.Calls()); n != 3 {
+		t.Fatalf("vendor calls = %d, want 3", n)
 	}
 }

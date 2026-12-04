@@ -1,0 +1,14 @@
+{
+  "vendor": "indexnow",
+  "name": "submit-202",
+  "provenance": "IndexNow protocol submission reference; synthetic",
+  "request": {
+    "method": "POST",
+    "path": "/indexnow",
+    "headers": {"Content-Type": "application/json*", "User-Agent": "Quasarank-IndexNow/1.0"},
+    "json_fields": ["host", "key", "urlList"]
+  },
+  "response": {
+    "status": 202
+  }
+}

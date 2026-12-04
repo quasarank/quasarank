@@ -1,0 +1,47 @@
+{
+  "vendor": "dataforseo_v3",
+  "name": "goto-url-converter-200",
+  "provenance": "DataForSEO v3 reference; synthetic, trimmed",
+  "request": {
+    "method": "POST",
+    "path": "/v3/appendix/goto_url_converter",
+    "headers": {
+      "Authorization": "Basic *",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "json_fields": ["0.goto_urls.0"]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "status_code": 20000,
+      "status_message": "Ok.",
+      "cost": 0,
+      "tasks_count": 1,
+      "tasks_error": 0,
+      "tasks": [
+        {
+          "id": "01010101-0000-0000-0000-000000000311",
+          "status_code": 20000,
+          "status_message": "Ok.",
+          "cost": 0,
+          "path": ["v3", "appendix", "goto_url_converter"],
+          "result_count": 1,
+          "data": {
+            "goto_urls": ["https://www.google.com/goto?url=abc"]
+          },
+          "result": [
+            {
+              "goto_url": "https://www.google.com/goto?url=abc",
+              "url": "https://www.example.com/blog/guide?ref=1&srsltid=xyz"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

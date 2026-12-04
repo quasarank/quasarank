@@ -1,45 +1,70 @@
-import { StrictMode } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../index.css';
+import './widget.css';
+import { EmbedHostConfigSchema, type EmbedHostConfig } from './contracts';
+import { applyTheme } from './host';
+import { useEmbedHost } from './useEmbedHost';
+import { useMcpHost } from './useMcpHost';
+import { Notice } from './widgetParts';
+import { WidgetBody } from './WidgetBody';
 
-export interface LabWidgetData {
-  title?: string;
-  summary?: string;
-  metrics?: Record<string, string | number>;
-}
+// Dual-host entry (spec 5.1). The non-executable
+// <script id="quasarank-embed" type="application/json"> block selects the
+// read-only /e/{token} embed host; without it the widget is an MCP Apps view.
+// A present but malformed block never falls back to MCP mode.
 
-declare global {
-  interface Window {
-    __LAB_WIDGET_DATA__?: LabWidgetData;
+const EMBED_DATA_BLOCK_ID = 'quasarank-embed';
+
+type HostMode = { kind: 'embed'; config: EmbedHostConfig } | { kind: 'invalid-embed' } | { kind: 'mcp' };
+
+function readHostMode(doc: Document): HostMode {
+  const block = doc.getElementById(EMBED_DATA_BLOCK_ID);
+  if (block === null) {
+    return { kind: 'mcp' };
   }
+  if (block.getAttribute('type') !== 'application/json') {
+    return { kind: 'invalid-embed' };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(block.textContent ?? '');
+  } catch {
+    return { kind: 'invalid-embed' };
+  }
+  const parsed = EmbedHostConfigSchema.safeParse(raw);
+  return parsed.success ? { kind: 'embed', config: parsed.data } : { kind: 'invalid-embed' };
 }
 
-function WidgetApp() {
-  const payload = window.__LAB_WIDGET_DATA__;
-  const title = payload?.title ?? 'Quasarank Offline Widget';
-  const summary = payload?.summary ?? 'Waiting for embedded widget payload.';
-  const metricEntries = Object.entries(payload?.metrics ?? {});
+function EmbedApp({ config }: { config: EmbedHostConfig }) {
+  const host = useEmbedHost(config);
+  return <WidgetBody host={host} title={config.title} />;
+}
 
+function McpApp() {
+  const host = useMcpHost();
+  return <WidgetBody host={host} />;
+}
+
+function InvalidEmbed() {
+  useEffect(() => applyTheme('light'), []);
   return (
-    <main className="min-h-screen bg-slate-50 p-4 text-slate-900">
-      <section className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h1 className="text-base font-semibold text-slate-900">{title}</h1>
-        <p className="mt-1 text-sm text-slate-600">{summary}</p>
-        {metricEntries.length > 0 && (
-          <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4">
-            {metricEntries.map(([label, value]) => (
-              <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
-                <dt className="text-xs text-slate-500">{label}</dt>
-                <dd className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
-                  {String(value)}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
-      </section>
+    <main className="min-h-screen p-3">
+      <Notice tone="warn">This embed could not be loaded.</Notice>
     </main>
   );
+}
+
+export function WidgetApp() {
+  const [mode] = useState(() => readHostMode(document));
+  switch (mode.kind) {
+    case 'embed':
+      return <EmbedApp config={mode.config} />;
+    case 'invalid-embed':
+      return <InvalidEmbed />;
+    default:
+      return <McpApp />;
+  }
 }
 
 const mountNode = document.getElementById('widget-root');
