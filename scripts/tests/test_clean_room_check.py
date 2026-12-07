@@ -14,6 +14,9 @@ SHA40 = "a" * 40
 SHA64 = "b" * 64
 SITE = "https://" + "quasarank" + ".com"
 DOCS = SITE + "/docs"
+DOCS_MCP = DOCS + "/mcp-and-agents"
+DOCS_AUDIT_RULES = DOCS + "/site-audit-rules"
+AUDIT = SITE + "/audit"
 REPORT = SITE + "/free-visibility-report?utm_source=oss&utm_medium=cli"
 
 
@@ -215,23 +218,31 @@ class ScanTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = new_root(tmp)
             write(root, "README.md", f"Website: [{SITE}/]({SITE}/) · Docs: [{DOCS}]({DOCS}). See {DOCS}\n"
-                                     f"Read {DOCS}. Then {DOCS}, or {DOCS}: ok\n")
+                                     f"Read {DOCS}. Then {DOCS}, or {DOCS}: ok\n"
+                                     f"| MCP | [Setup]({DOCS_MCP}) |\n"
+                                     f"| Rules | [Rules]({DOCS_AUDIT_RULES}) |\n"
+                                     f"| Audit | [Audit]({AUDIT}) |\n")
             write(root, "internal/transport/cli/links.go", f'const a = "{DOCS}"\nconst b = "{REPORT}"\n')
             write(root, "scripts/release-notes.py", f'H = "Guide: {DOCS}"\n')
             self.assertEqual(crc.scan(root), [])
             self.assertEqual(crc.PUBLIC_URLS, {
-                "README.md": (SITE + "/", DOCS),
+                "README.md": (SITE + "/", DOCS, DOCS_MCP, DOCS_AUDIT_RULES, AUDIT),
                 "internal/transport/cli/links.go": (DOCS, REPORT),
                 "scripts/release-notes.py": (DOCS,),
             })
-            write(root, "CHANGELOG.md", f"see {DOCS}\n")
+            write(root, "CHANGELOG.md", f"see {DOCS}\nsee {DOCS_MCP}\nsee {DOCS_AUDIT_RULES}\nsee {AUDIT}\n")
             write(root, "internal/transport/cli/root.go", f'u := "{DOCS}"\n')
             write(root, "internal/transport/cli/links_test.go", f'u := "{DOCS}"\n')
             write(root, "README.md", f"{REPORT}\n")
-            write(root, "scripts/release-notes.py", f'H = "{SITE}/"\n')
-            self.assertEqual(rules_of(crc.scan(root)), sorted((f, "internal-ref") for f in (
-                "CHANGELOG.md", "README.md", "internal/transport/cli/links_test.go",
-                "internal/transport/cli/root.go", "scripts/release-notes.py")))
+            write(root, "scripts/release-notes.py", f'H = "{SITE}/"\nM = "{DOCS_MCP}"\nR = "{DOCS_AUDIT_RULES}"\nA = "{AUDIT}"\n')
+            self.assertEqual(rules_of(crc.scan(root)), sorted(
+                [(f, "internal-ref") for f in (
+                    "CHANGELOG.md", "CHANGELOG.md", "CHANGELOG.md", "CHANGELOG.md",
+                    "README.md", "internal/transport/cli/links_test.go",
+                    "internal/transport/cli/root.go",
+                    "scripts/release-notes.py", "scripts/release-notes.py",
+                    "scripts/release-notes.py", "scripts/release-notes.py")]
+            ))
 
     def test_public_url_near_misses_are_violations(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,13 +250,15 @@ class ScanTest(unittest.TestCase):
             near = [DOCS + "/", DOCS + "/install", DOCS + "?utm_source=github", DOCS + "#mcp", SITE + "/doc",
                     "https://docs." + "quasarank" + ".com/", "http://" + "quasarank" + ".com/docs", DOCS.upper(),
                     f"[{DOCS}]({DOCS}) and {SITE}/pricing", "https://" + "quasarank" + ".cn/",
-                    DOCS + ".html", SITE + "/.well-known/x", DOCS + ":8080"]
+                    DOCS + ".html", SITE + "/.well-known/x", DOCS + ":8080",
+                    DOCS_MCP + "/", DOCS_MCP + "?utm_source=github", DOCS_AUDIT_RULES + "#top",
+                    AUDIT + "/", AUDIT + "?utm_source=github", SITE + "/free-visibility-report"]
             write(root, "README.md", "\n".join(near) + "\n")
             write(root, "internal/transport/cli/links.go", f'const b = "{REPORT}&x=1"\nconst c = "{REPORT}.evil"\n')
             got = crc.scan(root)
             self.assertTrue(all("[internal-ref]" in v for v in got), got)
             self.assertEqual(sorted(v.split(": [")[0] for v in got),
-                             sorted([f"README.md:{i}" for i in range(1, 14)]
+                             sorted([f"README.md:{i}" for i in range(1, len(near) + 1)]
                                     + ["internal/transport/cli/links.go:1", "internal/transport/cli/links.go:2"]))
 
     def test_missing_provider_directory_is_a_violation(self):

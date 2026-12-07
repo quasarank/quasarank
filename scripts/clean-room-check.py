@@ -38,9 +38,15 @@ INTERNAL_REF_CI = re.compile(
 )
 _SITE = "https://" + "quasarank" + ".com"
 _URL_END = r"(?=$|[\s)\]>\"'`]|[.,;:](?:$|[\s)\]>\"'`]))"
-# Exact public URL constants, each allowed only in the listed file (no subpaths, queries or subdomains).
+# Exact allowlisted public URL constants, each allowed only in the listed file (no unallowlisted subpaths, queries or subdomains).
 PUBLIC_URLS = {
-    "README.md": (_SITE + "/", _SITE + "/docs"),
+    "README.md": (
+        _SITE + "/",
+        _SITE + "/docs",
+        _SITE + "/docs/mcp-and-agents",
+        _SITE + "/docs/site-audit-rules",
+        _SITE + "/audit",
+    ),
     "internal/transport/cli/links.go": (
         _SITE + "/docs",
         _SITE + "/free-visibility-report?utm_source=oss&utm_medium=cli",
