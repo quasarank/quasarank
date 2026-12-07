@@ -6,6 +6,12 @@ Quasarank Lite is SEO-first: traditional organic search is the foundation, with 
 
 Quasarank Cloud (managed platform): [https://quasarank.com/](https://quasarank.com/) · Documentation & Deployment Guide: [https://quasarank.com/docs](https://quasarank.com/docs)
 
+| Resource | Link |
+| :--- | :--- |
+| MCP integration | [MCP server setup for Claude Code & Cursor](https://quasarank.com/docs/mcp-and-agents) |
+| Audit reference | [Site audit rules reference (46 hosted / 33 Lite)](https://quasarank.com/docs/site-audit-rules) |
+| Hosted check | [Free 10-page 46-rule SEO & GEO audit + AI visibility check](https://quasarank.com/audit) |
+
 ## Quickstart: Start in One Command
 
 Download the archive for your platform from [GitHub Releases](https://github.com/quasarank/quasarank/releases) and put `quasarank` on your `PATH`.

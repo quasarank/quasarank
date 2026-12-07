@@ -274,6 +274,9 @@ class RepoFilesTest(unittest.TestCase):
         readme = (REPO / "README.md").read_text()
         site = "https://" + "quasarank" + ".com"
         docs = site + "/docs"
+        docs_mcp = docs + "/mcp-and-agents"
+        docs_audit_rules = docs + "/site-audit-rules"
+        audit = site + "/audit"
         lines = readme.splitlines()
         self.assertLessEqual(len(lines), 80)
         self.assertEqual(lines[0], "# Quasarank Lite")
@@ -289,9 +292,20 @@ class RepoFilesTest(unittest.TestCase):
                       f"and troubleshooting, read the official documentation: [{docs}]({docs})", readme)
         self.assertIn("For HTTP Bearer token auth, Claude Code / Cursor / Codex plugins, 30+ audit rules, "
                       f"and provider slots, see [{docs}]({docs}).", readme)
-        self.assertEqual(set(re.findall(re.escape(site) + r"[^\s)\]>\"'`]*", readme)), {site + "/", docs})
+        self.assertEqual(
+            set(re.findall(re.escape(site) + r"[^\s)\]>\"'`]*", readme)),
+            {site + "/", docs, docs_mcp, docs_audit_rules, audit},
+        )
         self.assertEqual(readme.count(f"]({site}/)"), 2)
         self.assertEqual(readme.count(f"]({docs})"), 4)
+        self.assertEqual(readme.count(f"]({docs_mcp})"), 1)
+        self.assertEqual(readme.count(f"]({docs_audit_rules})"), 1)
+        self.assertEqual(readme.count(f"]({audit})"), 1)
+        self.assertIn(f"[MCP server setup for Claude Code & Cursor]({docs_mcp})", readme)
+        self.assertIn(f"[Site audit rules reference (46 hosted / 33 Lite)]({docs_audit_rules})", readme)
+        self.assertIn(f"[Free 10-page 46-rule SEO & GEO audit + AI visibility check]({audit})", readme)
+        self.assertNotIn("free-visibility-report", readme)
+        self.assertNotIn("utm_", readme)
         self.assertIn("(`~/.config/quasarank/.env` on Linux)", readme)
         self.assertEqual(re.findall(r"^(\d)\. ", readme, re.M), ["1", "2"])
         order = ["quasarank web", "quasarank config init", "QUASARANK_DATABASE_URL=postgres://", '"args": ["mcp", "--stdio"]']
